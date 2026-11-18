@@ -4,6 +4,7 @@ import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.Data;
 
 import java.util.List;
+import java.util.Map;
 
 /**
  * 流式对话（SSE）推给前端的四种事件体。
@@ -73,6 +74,56 @@ public final class ChatStreamEvents {
         public static Delta of(String text) {
             Delta vo = new Delta();
             vo.setText(text);
+            return vo;
+        }
+    }
+
+    /** Agent 工具开始调用事件（仅 enableAgent=true 时推送） */
+    @Schema(description = "流式对话-Agent 工具调用开始事件")
+    @Data
+    public static class ToolCall {
+        private String callId;
+        private String toolName;
+        private String displayName;
+        private String toolType;
+        private Map<String, Object> arguments;
+        private Integer step;
+
+        public static ToolCall of(String callId, String toolName, String displayName,
+                                  String toolType, Map<String, Object> arguments, Integer step) {
+            ToolCall vo = new ToolCall();
+            vo.setCallId(callId);
+            vo.setToolName(toolName);
+            vo.setDisplayName(displayName);
+            vo.setToolType(toolType);
+            vo.setArguments(arguments);
+            vo.setStep(step);
+            return vo;
+        }
+    }
+
+    /** Agent 工具执行完成事件（仅 enableAgent=true 时推送） */
+    @Schema(description = "流式对话-Agent 工具执行结果事件")
+    @Data
+    public static class ToolResult {
+        private String callId;
+        private String toolName;
+        private String displayName;
+        private Boolean success;
+        private Integer durationMs;
+        private String summary;
+        private Integer step;
+
+        public static ToolResult of(String callId, String toolName, String displayName,
+                                    boolean success, int durationMs, String summary, Integer step) {
+            ToolResult vo = new ToolResult();
+            vo.setCallId(callId);
+            vo.setToolName(toolName);
+            vo.setDisplayName(displayName);
+            vo.setSuccess(success);
+            vo.setDurationMs(durationMs);
+            vo.setSummary(summary);
+            vo.setStep(step);
             return vo;
         }
     }

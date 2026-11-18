@@ -14,6 +14,82 @@
 
 
 -- ============================================================
+-- 2026-11-18  新增 Agent 动态工具注册表（sys_agent_tool）+ 技能表（sys_agent_skill）+ 权限码 admin:agent:manage(60)
+--
+-- 背景：落地求职助手 Agent（Function Calling 多工具调度），同时支持管理端灵活扩展工具与技能：
+--   ① sys_agent_tool 支持三类工具来源：
+--      - BUILTIN：6 个内置求职算子（查投递看板/岗位详情/简历摘要/双路混合检索/错题本/网页正文提取），管理员可启停与微调描述；
+--      - HTTP_API：管理员零代码配置外部 HTTP/Webhook 工具（密钥头走 AesCipher 加密存储，Python 执行期做 SSRF 校验）；
+--      - MCP_HTTP：标准 MCP Server (Streamable HTTP / JSON-RPC 2.0) 工具探测与一键导入。
+--   ② sys_agent_skill 实现渐进式加载（Progressive Disclosure）领域技能手册：
+--      首轮 System Prompt 只放短摘要，命中后模型主动调 load_skill 拉取完整 Markdown SOP。
+--   ③ 权限码 admin:agent:manage(60)：绑 ADMIN(2) + SUPER_ADMIN(3)。
+-- ============================================================
+
+CREATE TABLE IF NOT EXISTS `sys_agent_tool` (
+  `id` bigint NOT NULL,
+  `code` varchar(64) NOT NULL COMMENT '工具唯一编码（Function Calling 函数名）',
+  `name` varchar(128) NOT NULL COMMENT '展示名称',
+  `description` varchar(1000) NOT NULL COMMENT '给大模型看的功能描述',
+  `tool_type` varchar(24) NOT NULL COMMENT 'BUILTIN / HTTP_API / MCP_HTTP',
+  `parameters_schema` text NOT NULL COMMENT 'JSON Schema 入参契约',
+  `http_url` varchar(1000) DEFAULT NULL COMMENT 'HTTP_API 目标地址或 MCP_HTTP 服务地址',
+  `http_method` varchar(16) NOT NULL DEFAULT 'POST' COMMENT 'GET / POST / PUT',
+  `mcp_tool_name` varchar(128) DEFAULT NULL COMMENT 'MCP_HTTP 远端原始工具名',
+  `auth_headers_cipher` text COMMENT 'AES 加密后的敏感请求头 JSON',
+  `auth_headers_hint` varchar(128) DEFAULT NULL COMMENT '脱敏提示',
+  `timeout_seconds` int NOT NULL DEFAULT '15' COMMENT '单次执行超时（秒，1~60）',
+  `status` tinyint NOT NULL DEFAULT '1' COMMENT '1 启用 / 0 禁用',
+  `sort_order` int NOT NULL DEFAULT '100',
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_agent_tool_code` (`code`),
+  KEY `idx_agent_tool_status` (`status`, `sort_order`)
+) ENGINE=InnoDB COMMENT='Agent 动态工具注册表（内置/HTTP/MCP）';
+
+CREATE TABLE IF NOT EXISTS `sys_agent_skill` (
+  `id` bigint NOT NULL,
+  `code` varchar(64) NOT NULL COMMENT '技能唯一编码',
+  `name` varchar(128) NOT NULL COMMENT '技能名称',
+  `description` varchar(512) NOT NULL COMMENT '触发场景摘要（渐进式加载）',
+  `instruction_markdown` text NOT NULL COMMENT '完整 SOP 执行手册',
+  `recommended_tools` varchar(512) DEFAULT NULL COMMENT '推荐工具 code（逗号分隔）',
+  `is_builtin` tinyint NOT NULL DEFAULT '0' COMMENT '1 系统内置 / 0 管理员自定义',
+  `status` tinyint NOT NULL DEFAULT '1' COMMENT '1 启用 / 0 禁用',
+  `sort_order` int NOT NULL DEFAULT '100',
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_agent_skill_code` (`code`),
+  KEY `idx_agent_skill_status` (`status`, `sort_order`)
+) ENGINE=InnoDB COMMENT='Agent 渐进式领域技能表（Skills）';
+
+INSERT IGNORE INTO `sys_permission` (`id`, `name`, `code`, `type`, `path`, `method`, `description`, `created_at`, `updated_at`) VALUES
+ (60,'Agent工具与技能管理','admin:agent:manage','API',NULL,NULL,'管理端维护 Agent 内置工具、自定义 HTTP 工具、MCP 服务器与 Skills','2026-11-18 15:00:00','2026-11-18 15:00:00');
+
+INSERT IGNORE INTO `sys_role_permission` (`id`, `role_id`, `permission_id`, `created_at`) VALUES
+ (146,2,60,'2026-11-18 15:00:00'),(147,3,60,'2026-11-18 15:00:00');
+
+INSERT IGNORE INTO `sys_agent_tool`
+ (`id`, `code`, `name`, `description`, `tool_type`, `parameters_schema`, `http_url`, `http_method`, `mcp_tool_name`, `timeout_seconds`, `status`, `sort_order`)
+VALUES
+ (1001, 'query_user_jobs', '查询求职投递看板', '查询当前用户的求职投递记录与职位看板。支持按公司名/岗位关键词、投递阶段（WISHLIST/APPLIED/SCREENING/INTERVIEW_1/INTERVIEW_2/HR/OFFER/REJECTED）和最近天数过滤。当用户询问「我投了哪些岗位」「上周投了哪家」「字节跳动进展如何」时优先调用。', 'BUILTIN', '{"type":"object","properties":{"keyword":{"type":"string","description":"公司名或职位名称关键词"},"stage":{"type":"string","enum":["WISHLIST","APPLIED","SCREENING","INTERVIEW_1","INTERVIEW_2","HR","OFFER","REJECTED"],"description":"投递阶段过滤"},"daysAgo":{"type":"integer","description":"查询最近 N 天内创建或更新的岗位，例如上周传 7"},"limit":{"type":"integer","description":"返回条数上限（1~20），默认 10"}}}', NULL, 'POST', NULL, 15, 1, 10),
+ (1002, 'get_job_detail', '获取岗位 JD 详情', '根据岗位 jobId 获取目标职位的完整 JD 原文、AI 提取的技能要求、经验学历要求与跟进备注。常在 query_user_jobs 拿到 jobId 后继续调用，用于针对该岗位出题、评估匹配度或准备面试。', 'BUILTIN', '{"type":"object","properties":{"jobId":{"type":"string","description":"岗位 ID（从 query_user_jobs 返回结果获取）"}},"required":["jobId"]}', NULL, 'POST', NULL, 15, 1, 20),
+ (1003, 'list_user_resumes', '查询用户简历摘要', '查询当前用户上传的简历列表、目标岗位以及 AI 解析出的核心技能、项目经历与工作经历摘要。当用户需要结合自身简历分析岗位匹配度、定制自我介绍或深挖简历项目考点时调用。', 'BUILTIN', '{"type":"object","properties":{"limit":{"type":"integer","description":"返回简历数量上限（1~10），默认 5"}}}', NULL, 'POST', NULL, 15, 1, 30),
+ (1004, 'search_knowledge_base', '双路混合检索知识库', '在当前会话绑定的个人知识库与官方大厂智库中执行双路混合检索（BM25 关键词精确匹配 + 向量语义检索 + RRF/Rerank 融合）。当需要查找大厂高频面经、八股考点、技术原理或用户私域笔记时调用。', 'BUILTIN', '{"type":"object","properties":{"query":{"type":"string","description":"检索关键词或技术问题，尽量包含精确技术名词"},"topK":{"type":"integer","description":"返回片段数（1~12），默认 6"}},"required":["query"]}', NULL, 'POST', NULL, 20, 1, 40),
+ (1005, 'get_mistake_book', '查询面试错题本', '查询当前用户的模拟面试答题统计、平均分以及低分错题/薄弱知识点列表。当用户要求「复盘我的错题」「看我最近面试薄弱项」「给我做针对性补强计划」时调用。', 'BUILTIN', '{"type":"object","properties":{"masteryStatus":{"type":"string","enum":["WEAK","MASTERED"],"description":"掌握状态过滤：WEAK 或 MASTERED"},"limit":{"type":"integer","description":"返回错题数量上限（1~20），默认 10"}}}', NULL, 'POST', NULL, 15, 1, 50),
+ (1006, 'extract_web_url', '网页正文高纯度提取', '抓取并提取指定公开网页（如招聘 JD 链接、技术博客、大厂面经文章）的纯净 Markdown 正文。当用户在对话中直接给出一个 http/https 链接希望分析其内容时调用。', 'BUILTIN', '{"type":"object","properties":{"url":{"type":"string","description":"目标网页完整 URL（必须以 http:// 或 https:// 开头）"}},"required":["url"]}', NULL, 'POST', NULL, 25, 1, 60);
+
+INSERT IGNORE INTO `sys_agent_skill`
+ (`id`, `code`, `name`, `description`, `instruction_markdown`, `recommended_tools`, `is_builtin`, `status`, `sort_order`)
+VALUES
+ (2001, 'targeted_interview_prep', '大厂靶向押题与面试突击', '当用户希望针对某家已投递公司/目标岗位出高频面试题、押题或突击准备面试时激活。', '## 执行 SOP：大厂靶向押题与面试突击\n1. **先查真实岗位**：调用 `query_user_jobs` 定位用户提到的公司/岗位，拿到 `jobId` 后调用 `get_job_detail` 获取完整 JD 与核心技能栈。\n2. **结合个人经历**：必要时调用 `list_user_resumes` 了解候选人的真实项目背景，让考题贴合其简历深水区。\n3. **智库真题检索**：若会话绑定了知识库，调用 `search_knowledge_base` 检索对应技术栈的大厂高频真题与考核标准。\n4. **结构化输出考卷**：每道题必须包含题目内容、考察维度与难度、高分答题要点及面试官连环追问。', 'query_user_jobs,get_job_detail,list_user_resumes,search_knowledge_base', 1, 1, 10),
+ (2002, 'resume_gap_diagnosis', '简历与目标岗位深度诊断', '当用户希望对比自己的简历与某岗位 JD、排查薄弱项或改写项目经历时激活。', '## 执行 SOP：简历与岗位深度差距诊断\n1. 并行调用 `list_user_resumes` 与 `query_user_jobs` 获取用户简历摘要和目标岗位。\n2. 若锁定具体岗位，调用 `get_job_detail` 拉取 JD 技能要求。\n3. 按核心匹配优势、表达缺口（附 STAR 量化改写）、真实技能缺口、面试高频防雷问题四类输出可落地诊断。', 'list_user_resumes,query_user_jobs,get_job_detail', 1, 1, 20),
+ (2003, 'weekly_job_review', '求职投递与错题周报复盘', '当用户要求总结近期投递进展、盘点面试错题薄弱点或制定下周冲刺计划时激活。', '## 执行 SOP：求职进展与薄弱点复盘\n1. 并行调用 `query_user_jobs` 与 `get_mistake_book`。\n2. 输出投递漏斗概览、Top 3 高频失分技术域聚类及下周可执行冲刺清单。', 'query_user_jobs,get_mistake_book', 1, 1, 30);
+
+
+-- ============================================================
 -- 2026-10-30  面试报告补「工程规范 / 岗位契合」两个维度
 --
 -- 背景：前端报告页的能力雷达图原本画 5 个角，但后端只给 3 个分数 ——

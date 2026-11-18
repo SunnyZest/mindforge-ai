@@ -193,6 +193,15 @@ public final class AuditConstants {
     public static final String ACTION_RECYCLE_RESTORE = "RECYCLE_RESTORE";
     public static final String ACTION_RECYCLE_PURGE = "RECYCLE_PURGE";
 
+    /** Agent 动态工具与技能变更（影响模型工具调度与外联行为，全部留痕） */
+    public static final String ACTION_AGENT_TOOL_CREATE = "AGENT_TOOL_CREATE";
+    public static final String ACTION_AGENT_TOOL_UPDATE = "AGENT_TOOL_UPDATE";
+    public static final String ACTION_AGENT_TOOL_DELETE = "AGENT_TOOL_DELETE";
+    public static final String ACTION_AGENT_MCP_IMPORT = "AGENT_MCP_IMPORT";
+    public static final String ACTION_AGENT_SKILL_CREATE = "AGENT_SKILL_CREATE";
+    public static final String ACTION_AGENT_SKILL_UPDATE = "AGENT_SKILL_UPDATE";
+    public static final String ACTION_AGENT_SKILL_DELETE = "AGENT_SKILL_DELETE";
+
     /* ---------- 资源类型 ---------- */
 
     public static final String RESOURCE_USER = "USER";
@@ -218,6 +227,8 @@ public final class AuditConstants {
     /** 回收站 —— resourceId 存的是<b>原资源</b>的 id，不是回收站记录自己的 id */
     public static final String RESOURCE_RECYCLE = "RECYCLE";
     public static final String RESOURCE_SALARY_ESTIMATE = "SALARY_ESTIMATE";
+    public static final String RESOURCE_AGENT_TOOL = "AGENT_TOOL";
+    public static final String RESOURCE_AGENT_SKILL = "AGENT_SKILL";
 
     /* ---------- 高危操作 ---------- */
 

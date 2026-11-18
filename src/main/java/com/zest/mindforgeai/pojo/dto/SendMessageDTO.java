@@ -46,4 +46,7 @@ public class SendMessageDTO {
      */
     @Schema(description = "回答风格 id，可空 = 默认风格")
     private String promptId;
+
+    @Schema(description = "是否开启求职助手 Agent 模式（Function Calling 多工具调度 + Skills 渐进加载）")
+    private Boolean enableAgent = false;
 }

@@ -120,7 +120,8 @@ public class ChatServiceImpl implements ChatService {
                 dto.getTopK(),
                 Boolean.TRUE.equals(dto.getEnableRerank()),
                 dto.getPromptId(),
-                history));
+                history,
+                Boolean.TRUE.equals(dto.getEnableAgent())));
 
         // ④ 存助手消息 + 引用
         String modelName = conversation.getModelName();
@@ -177,7 +178,8 @@ public class ChatServiceImpl implements ChatService {
                 dto.getTopK(),
                 Boolean.TRUE.equals(dto.getEnableRerank()),
                 dto.getPromptId(),
-                history), new AiServiceClient.ChatStreamHandler() {
+                history,
+                Boolean.TRUE.equals(dto.getEnableAgent())), new AiServiceClient.ChatStreamHandler() {
 
             @Override
             public void onSources(List<AiServiceClient.Source> sources,
@@ -189,6 +191,18 @@ public class ChatServiceImpl implements ChatService {
                 // ★ 立刻推给前端 —— 这就是流式的价值：用户马上看到「参考了哪几段」，
                 //   不用等模型生成完。攒着最后一起给等于白做流式。
                 handler.onSources(toSourceVOs(sources), hasContext, contextTruncated);
+            }
+
+            @Override
+            public void onToolCall(String callId, String toolName, String displayName,
+                                   String toolType, Map<String, Object> arguments, Integer step) {
+                handler.onToolCall(callId, toolName, displayName, toolType, arguments, step);
+            }
+
+            @Override
+            public void onToolResult(String callId, String toolName, String displayName,
+                                     boolean success, int durationMs, String summary, Integer step) {
+                handler.onToolResult(callId, toolName, displayName, success, durationMs, summary, step);
             }
 
             @Override

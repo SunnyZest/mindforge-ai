@@ -85,6 +85,9 @@ public class AiServiceClient {
     private static final String PATH_INVITATION_EXTRACT = "/internal/ai/v1/calendar/extract-invitation";
     private static final String PATH_STATUS = "/internal/ai/v1/status";
     private static final String PATH_CONFIG_EFFECTIVE = "/internal/ai/v1/config/effective";
+    private static final String PATH_AGENT_MCP_DISCOVER = "/internal/ai/v1/agent/mcp/discover";
+    private static final String PATH_AGENT_TOOL_TEST = "/internal/ai/v1/agent/tools/test";
+    private static final String PATH_AGENT_CONFIG_REFRESH = "/internal/ai/v1/agent/config/refresh";
 
     /** 状态探测的超时 —— 必须短，理由见 probeClient 字段 */
     private static final Duration PROBE_CONNECT_TIMEOUT = Duration.ofSeconds(2);
@@ -353,6 +356,24 @@ public class AiServiceClient {
                             }),
                     node.path("hasContext").asBoolean(false),
                     node.path("contextTruncated").asBoolean(false));
+            case "tool_call" -> handler.onToolCall(
+                    node.path("callId").asText(""),
+                    node.path("toolName").asText(""),
+                    node.path("displayName").asText(""),
+                    node.path("toolType").asText(""),
+                    node.has("arguments") && node.get("arguments").isObject()
+                            ? objectMapper.convertValue(node.get("arguments"), new TypeReference<Map<String, Object>>() {
+                            })
+                            : Map.of(),
+                    node.path("step").asInt(1));
+            case "tool_result" -> handler.onToolResult(
+                    node.path("callId").asText(""),
+                    node.path("toolName").asText(""),
+                    node.path("displayName").asText(""),
+                    node.path("success").asBoolean(false),
+                    node.path("durationMs").asInt(0),
+                    node.path("summary").asText(""),
+                    node.path("step").asInt(1));
             case "delta" -> handler.onDelta(node.path("text").asText(""));
             case "done" -> handler.onDone(
                     node.path("answer").asText(null),
@@ -769,6 +790,16 @@ public class AiServiceClient {
         /** 检索结果（流的第一个事件）。先推给前端，用户能立刻看到参考了哪几段 */
         void onSources(List<Source> sources, boolean hasContext, boolean contextTruncated);
 
+        /** Agent 工具开始调用事件 */
+        default void onToolCall(String callId, String toolName, String displayName,
+                                String toolType, Map<String, Object> arguments, Integer step) {
+        }
+
+        /** Agent 工具执行完成事件 */
+        default void onToolResult(String callId, String toolName, String displayName,
+                                  boolean success, int durationMs, String summary, Integer step) {
+        }
+
         /** 一段增量文本，可能有几十上百个 */
         void onDelta(String text);
 
@@ -808,7 +839,18 @@ public class AiServiceClient {
                                * （被下线了 / 不可选）时也会回退默认，不会让提问失败。
                                */
                               String promptId,
-                              List<HistoryItem> history) {
+                              List<HistoryItem> history,
+                              Boolean enableAgent) {
+        public ChatRequest(String userId,
+                           String knowledgeBaseId,
+                           String conversationId,
+                           String query,
+                           Integer topK,
+                           Boolean enableRerank,
+                           String promptId,
+                           List<HistoryItem> history) {
+            this(userId, knowledgeBaseId, conversationId, query, topK, enableRerank, promptId, history, false);
+        }
     }
 
     /** 对话结果 */
@@ -1262,5 +1304,70 @@ public class AiServiceClient {
                               String source,
                               String baseUrl,
                               Boolean hasKey) {
+    }
+
+    // ---------- Agent 动态工具探测 / 测试 / 热刷新 ----------
+
+    public McpDiscoverData discoverMcpTools(McpDiscoverRequest request) {
+        AiEnvelope<McpDiscoverData> envelope = post(PATH_AGENT_MCP_DISCOVER, request,
+                new ParameterizedTypeReference<>() {
+                });
+        return envelope.data();
+    }
+
+    public AgentToolTestData testAgentTool(AgentToolTestRequest request) {
+        AiEnvelope<AgentToolTestData> envelope = post(PATH_AGENT_TOOL_TEST, request,
+                new ParameterizedTypeReference<>() {
+                });
+        return envelope.data();
+    }
+
+    /** 尽力而为地通知 Python 立即热刷新 Agent 工具与技能缓存，失败仅打告警不影响管理端写库 */
+    public void refreshAgentConfigQuietly() {
+        try {
+            configClient.post()
+                    .uri(PATH_AGENT_CONFIG_REFRESH)
+                    .header(HEADER_TRACE_ID, currentTraceId())
+                    .header(HEADER_USER_ID, currentUserId())
+                    .retrieve()
+                    .toBodilessEntity();
+        } catch (Exception e) {
+            log.warn("通知 Python 立即刷新 Agent 配置失败（将由 60 秒轮询兜底）：{}", e.getMessage());
+        }
+    }
+
+    public record McpDiscoverRequest(String serverUrl,
+                                     Map<String, String> headers,
+                                     Integer timeoutSeconds) {
+    }
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record McpDiscoverData(List<McpDiscoveredTool> tools, Integer total) {
+    }
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record McpDiscoveredTool(String name, String description, JsonNode inputSchema) {
+    }
+
+    public record AgentToolTestRequest(String code,
+                                       String name,
+                                       String description,
+                                       String toolType,
+                                       JsonNode parametersSchema,
+                                       String httpUrl,
+                                       String httpMethod,
+                                       String mcpToolName,
+                                       Map<String, String> authHeaders,
+                                       Integer timeoutSeconds,
+                                       Map<String, Object> arguments,
+                                       String testUserId,
+                                       String knowledgeBaseId) {
+    }
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record AgentToolTestData(Boolean success,
+                                    Integer durationMs,
+                                    String summary,
+                                    String output) {
     }
 }

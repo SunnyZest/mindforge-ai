@@ -194,6 +194,20 @@ public class ConversationController {
                     }
 
                     @Override
+                    public void onToolCall(String callId, String toolName, String displayName,
+                                           String toolType, java.util.Map<String, Object> arguments, Integer step) {
+                        send(emitter, "tool_call", ChatStreamEvents.ToolCall.of(
+                                callId, toolName, displayName, toolType, arguments, step), clientGone);
+                    }
+
+                    @Override
+                    public void onToolResult(String callId, String toolName, String displayName,
+                                             boolean success, int durationMs, String summary, Integer step) {
+                        send(emitter, "tool_result", ChatStreamEvents.ToolResult.of(
+                                callId, toolName, displayName, success, durationMs, summary, step), clientGone);
+                    }
+
+                    @Override
                     public void onDelta(String text) {
                         send(emitter, "delta", ChatStreamEvents.Delta.of(text), clientGone);
                     }

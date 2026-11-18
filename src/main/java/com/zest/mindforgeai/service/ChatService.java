@@ -8,6 +8,7 @@ import com.zest.mindforgeai.pojo.vo.SendMessageResultVO;
 import com.zest.mindforgeai.pojo.vo.SourceVO;
 
 import java.util.List;
+import java.util.Map;
 
 /**
  * 对话与 RAG。
@@ -68,6 +69,16 @@ public interface ChatService {
 
         /** 检索结果（流的第一个事件） */
         void onSources(List<SourceVO> sources, boolean hasContext, boolean contextTruncated);
+
+        /** Agent 工具开始调用（可选回调，enableAgent=true 时触发） */
+        default void onToolCall(String callId, String toolName, String displayName,
+                                String toolType, Map<String, Object> arguments, Integer step) {
+        }
+
+        /** Agent 工具执行完成（可选回调，enableAgent=true 时触发） */
+        default void onToolResult(String callId, String toolName, String displayName,
+                                  boolean success, int durationMs, String summary, Integer step) {
+        }
 
         /** 一段增量文本 */
         void onDelta(String text);
