@@ -24,6 +24,9 @@ public class SendMessageResultVO {
     @Schema(description = "引用的来源")
     private List<SourceVO> sources;
 
+    @Schema(description = "Agent 工具调度轨迹（仅 Agent 模式有值）")
+    private List<ChatToolTraceVO> toolTrace;
+
     /**
      * ⚠️ 这两个字段的语义不一样，前端别混用（AI 服务那边也这么强调）：
      * <ul>

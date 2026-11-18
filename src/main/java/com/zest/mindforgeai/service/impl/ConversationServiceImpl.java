@@ -6,6 +6,8 @@ import com.baomidou.mybatisplus.core.toolkit.support.SFunction;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.zest.mindforgeai.common.constant.AuditConstants;
 import com.zest.mindforgeai.common.constant.ChatConstants;
 import com.zest.mindforgeai.common.query.SortSupport;
@@ -19,6 +21,7 @@ import com.zest.mindforgeai.pojo.dto.CreateConversationDTO;
 import com.zest.mindforgeai.pojo.entity.ChatMessage;
 import com.zest.mindforgeai.pojo.entity.ChatSource;
 import com.zest.mindforgeai.pojo.entity.Conversation;
+import com.zest.mindforgeai.pojo.vo.ChatToolTraceVO;
 import com.zest.mindforgeai.pojo.vo.ConversationDetailVO;
 import com.zest.mindforgeai.pojo.vo.ConversationVO;
 import com.zest.mindforgeai.pojo.vo.MessageVO;
@@ -67,17 +70,20 @@ public class ConversationServiceImpl extends ServiceImpl<ConversationMapper, Con
     private final KnowledgeBaseService knowledgeBaseService;
     private final AuditService auditService;
     private final RecycleBinService recycleBinService;
+    private final ObjectMapper objectMapper;
 
     public ConversationServiceImpl(ChatMessageMapper messageMapper,
                                    ChatSourceMapper sourceMapper,
                                    KnowledgeBaseService knowledgeBaseService,
                                    AuditService auditService,
-                                   RecycleBinService recycleBinService) {
+                                   RecycleBinService recycleBinService,
+                                   ObjectMapper objectMapper) {
         this.messageMapper = messageMapper;
         this.sourceMapper = sourceMapper;
         this.knowledgeBaseService = knowledgeBaseService;
         this.auditService = auditService;
         this.recycleBinService = recycleBinService;
+        this.objectMapper = objectMapper;
     }
 
     @Override
@@ -166,7 +172,7 @@ public class ConversationServiceImpl extends ServiceImpl<ConversationMapper, Con
         vo.setMessageCount(base.getMessageCount());
         vo.setCreatedAt(base.getCreatedAt());
         vo.setUpdatedAt(base.getUpdatedAt());
-        vo.setMessages(messages.stream().map(MessageVO::of).toList());
+        vo.setMessages(messages.stream().map(this::toMessageVO).toList());
 
         // 助手消息带上引用来源 —— 前端要能点开看原文
         fillSources(vo.getMessages());
@@ -229,6 +235,23 @@ public class ConversationServiceImpl extends ServiceImpl<ConversationMapper, Con
     }
 
     // ---------- 内部 ----------
+
+    private MessageVO toMessageVO(ChatMessage message) {
+        MessageVO vo = MessageVO.of(message);
+        if (StringUtils.hasText(message.getToolTraceJson())) {
+            try {
+                List<ChatToolTraceVO> trace = objectMapper.readValue(
+                        message.getToolTraceJson(), new TypeReference<>() {
+                        });
+                if (trace != null && !trace.isEmpty()) {
+                    vo.setToolTrace(trace);
+                }
+            } catch (Exception e) {
+                log.warn("解析历史消息 tool_trace_json 失败 messageId={}：{}", message.getId(), e.getMessage());
+            }
+        }
+        return vo;
+    }
 
     /**
      * 给助手消息补上引用来源。

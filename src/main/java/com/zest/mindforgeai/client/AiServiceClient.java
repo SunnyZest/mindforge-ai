@@ -88,6 +88,7 @@ public class AiServiceClient {
     private static final String PATH_AGENT_MCP_DISCOVER = "/internal/ai/v1/agent/mcp/discover";
     private static final String PATH_AGENT_TOOL_TEST = "/internal/ai/v1/agent/tools/test";
     private static final String PATH_AGENT_CONFIG_REFRESH = "/internal/ai/v1/agent/config/refresh";
+    private static final String PATH_AGENT_STATUS = "/internal/ai/v1/agent/status";
 
     /** 状态探测的超时 —— 必须短，理由见 probeClient 字段 */
     private static final Duration PROBE_CONNECT_TIMEOUT = Duration.ofSeconds(2);
@@ -859,7 +860,28 @@ public class AiServiceClient {
                            List<Source> sources,
                            Boolean hasContext,
                            Boolean hasAnswer,
-                           Boolean contextTruncated) {
+                           Boolean contextTruncated,
+                           List<ToolTraceItem> toolTrace) {
+        public ChatData(String answer,
+                        List<Source> sources,
+                        Boolean hasContext,
+                        Boolean hasAnswer,
+                        Boolean contextTruncated) {
+            this(answer, sources, hasContext, hasAnswer, contextTruncated, null);
+        }
+    }
+
+    /** Agent 工具调用轨迹（Python 同步 /rag/chat 返回项） */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record ToolTraceItem(String callId,
+                                String toolName,
+                                String displayName,
+                                String toolType,
+                                Map<String, Object> arguments,
+                                Boolean success,
+                                Integer durationMs,
+                                String summary,
+                                Integer step) {
     }
 
     /** 引用来源。字段名对齐 Python 侧的 camelCase */
@@ -1322,6 +1344,26 @@ public class AiServiceClient {
         return envelope.data();
     }
 
+    /** 查询 Python 内存当前生效的 Agent 工具与技能快照（走 5 秒短超时 configClient） */
+    public AgentRuntimeStatusData getAgentRuntimeStatus() {
+        AiEnvelope<AgentRuntimeStatusData> envelope = get(configClient, PATH_AGENT_STATUS,
+                new ParameterizedTypeReference<>() {
+                });
+        return envelope.data();
+    }
+
+    /** 主动触发 Python 立即刷新 Agent 工具与技能缓存，并返回刷新后的内存快照 */
+    public AgentRuntimeStatusData refreshAgentConfig() {
+        AiEnvelope<AgentRuntimeStatusData> envelope = call(PATH_AGENT_CONFIG_REFRESH, () -> configClient.post()
+                .uri(PATH_AGENT_CONFIG_REFRESH)
+                .header(HEADER_TRACE_ID, currentTraceId())
+                .header(HEADER_USER_ID, currentUserId())
+                .retrieve()
+                .body(new ParameterizedTypeReference<>() {
+                }));
+        return envelope.data();
+    }
+
     /** 尽力而为地通知 Python 立即热刷新 Agent 工具与技能缓存，失败仅打告警不影响管理端写库 */
     public void refreshAgentConfigQuietly() {
         try {
@@ -1334,6 +1376,14 @@ public class AiServiceClient {
         } catch (Exception e) {
             log.warn("通知 Python 立即刷新 Agent 配置失败（将由 60 秒轮询兜底）：{}", e.getMessage());
         }
+    }
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record AgentRuntimeStatusData(Integer toolCount,
+                                         Integer skillCount,
+                                         String source,
+                                         String refreshedAt,
+                                         String lastError) {
     }
 
     public record McpDiscoverRequest(String serverUrl,

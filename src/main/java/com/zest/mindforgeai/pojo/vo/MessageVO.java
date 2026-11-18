@@ -32,6 +32,9 @@ public class MessageVO {
     @Schema(description = "回答引用的来源，仅助手消息有")
     private List<SourceVO> sources;
 
+    @Schema(description = "Agent 工具调度轨迹，仅 Agent 模式助手消息有")
+    private List<ChatToolTraceVO> toolTrace;
+
     @Schema(description = "创建时间")
     private LocalDateTime createdAt;
 

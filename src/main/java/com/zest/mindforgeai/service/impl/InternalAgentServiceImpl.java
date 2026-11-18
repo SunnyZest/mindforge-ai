@@ -32,6 +32,7 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.stream.Collectors;
@@ -130,7 +131,8 @@ public class InternalAgentServiceImpl implements InternalAgentService {
         int safeLimit = clamp(limit, 10, 1, 20);
         LambdaQueryWrapper<Job> wrapper = new LambdaQueryWrapper<Job>()
                 .eq(Job::getUserId, userId)
-                .eq(StringUtils.hasText(stage), Job::getApplicationStage, stage != null ? stage.trim().toUpperCase() : null)
+                .eq(StringUtils.hasText(stage), Job::getApplicationStage,
+                        stage != null ? stage.trim().toUpperCase(Locale.ROOT) : null)
                 .orderByDesc(Job::getUpdatedAt)
                 .last("LIMIT " + safeLimit);
 
@@ -244,7 +246,7 @@ public class InternalAgentServiceImpl implements InternalAgentService {
                 .reduce(BigDecimal.ZERO, BigDecimal::add)
                 .divide(BigDecimal.valueOf(answered.size()), 1, RoundingMode.HALF_UP);
 
-        String filter = masteryStatus == null ? "" : masteryStatus.trim().toUpperCase();
+        String filter = masteryStatus == null ? "" : masteryStatus.trim().toUpperCase(Locale.ROOT);
         List<Map<String, Object>> filtered = new ArrayList<>();
         for (InterviewQuestion q : answered) {
             boolean isWeak = q.getScore().compareTo(MASTERY_THRESHOLD) < 0;

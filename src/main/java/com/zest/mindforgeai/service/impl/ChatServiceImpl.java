@@ -1,6 +1,8 @@
 package com.zest.mindforgeai.service.impl;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.zest.mindforgeai.client.AiServiceClient;
 import com.zest.mindforgeai.common.constant.AuditConstants;
 import com.zest.mindforgeai.common.constant.ChatConstants;
@@ -20,6 +22,7 @@ import com.zest.mindforgeai.pojo.entity.Conversation;
 import com.zest.mindforgeai.pojo.entity.DocumentChunk;
 import com.zest.mindforgeai.pojo.entity.KnowledgeBase;
 import com.zest.mindforgeai.pojo.entity.Document;
+import com.zest.mindforgeai.pojo.vo.ChatToolTraceVO;
 import com.zest.mindforgeai.pojo.vo.RagSearchVO;
 import com.zest.mindforgeai.pojo.vo.SearchHitVO;
 import com.zest.mindforgeai.pojo.vo.SendMessageResultVO;
@@ -37,6 +40,7 @@ import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -62,6 +66,7 @@ public class ChatServiceImpl implements ChatService {
     private final DocumentChunkMapper chunkMapper;
     private final ConversationMapper conversationMapper;
     private final AuditService auditService;
+    private final ObjectMapper objectMapper;
 
     public ChatServiceImpl(ConversationService conversationService,
                            KnowledgeBaseService knowledgeBaseService,
@@ -71,7 +76,8 @@ public class ChatServiceImpl implements ChatService {
                            DocumentMapper documentMapper,
                            DocumentChunkMapper chunkMapper,
                            ConversationMapper conversationMapper,
-                           AuditService auditService) {
+                           AuditService auditService,
+                           ObjectMapper objectMapper) {
         this.conversationService = conversationService;
         this.knowledgeBaseService = knowledgeBaseService;
         this.aiClient = aiClient;
@@ -81,6 +87,7 @@ public class ChatServiceImpl implements ChatService {
         this.chunkMapper = chunkMapper;
         this.conversationMapper = conversationMapper;
         this.auditService = auditService;
+        this.objectMapper = objectMapper;
     }
 
     /**
@@ -110,8 +117,12 @@ public class ChatServiceImpl implements ChatService {
         // ② 取最近几轮历史（在存完用户消息之后取，这样上下文是完整的）
         List<AiServiceClient.HistoryItem> history = loadHistory(conversationId);
 
-        // ③ 调 AI 服务 —— 这一步不占数据库事务（自动联合启用中的全站官方智库双路召回）
-        String effectiveKbIds = kbId == null ? null : knowledgeBaseService.resolveDualTrackKbIds(kbId);
+        // ③ 调 AI 服务 —— 这一步不占数据库事务（自动联合启用中的全站官方智库双路召回；
+        //    开启 Agent 模式且未绑单库时，自动放开当前用户的全部知识库 + 官方智库供工具检索）
+        boolean enableAgent = Boolean.TRUE.equals(dto.getEnableAgent());
+        String effectiveKbIds = kbId != null
+                ? knowledgeBaseService.resolveDualTrackKbIds(kbId)
+                : (enableAgent ? knowledgeBaseService.resolveSearchScopeKbIds(null) : null);
         AiServiceClient.ChatData data = aiClient.chat(new AiServiceClient.ChatRequest(
                 String.valueOf(userId),
                 effectiveKbIds,
@@ -121,25 +132,29 @@ public class ChatServiceImpl implements ChatService {
                 Boolean.TRUE.equals(dto.getEnableRerank()),
                 dto.getPromptId(),
                 history,
-                Boolean.TRUE.equals(dto.getEnableAgent())));
+                enableAgent));
 
-        // ④ 存助手消息 + 引用
+        // ④ 存助手消息 + 引用（含 Agent 工具调度轨迹持久化）
         String modelName = conversation.getModelName();
+        List<ChatToolTraceVO> toolTrace = toToolTraceVOs(data.toolTrace());
         Long assistantId = saveMessage(conversationId, userId, ChatConstants.ROLE_ASSISTANT,
-                data.answer(), modelName);
+                data.answer(), modelName, serializeToolTrace(toolTrace));
         List<SourceVO> sources = saveSources(assistantId, data.sources());
 
         // ⑤ 会话的 updated_at 要更新，否则列表排序不对（按最后活跃时间排）
         touchConversation(conversationId);
 
-        log.info("对话完成 conversationId={} 用户消息 {} 字，回答 {} 字，引用 {} 条",
+        log.info("对话完成 conversationId={} 用户消息 {} 字，回答 {} 字，引用 {} 条，工具轨迹 {} 条",
                 conversationId, dto.getMessage().length(),
-                data.answer() == null ? 0 : data.answer().length(), sources.size());
+                data.answer() == null ? 0 : data.answer().length(), sources.size(), toolTrace.size());
 
         SendMessageResultVO result = new SendMessageResultVO();
         result.setMessageId(String.valueOf(assistantId));
         result.setAnswer(data.answer());
         result.setSources(sources);
+        if (!toolTrace.isEmpty()) {
+            result.setToolTrace(toolTrace);
+        }
         result.setHasContext(data.hasContext());
         result.setHasAnswer(data.hasAnswer());
         return result;
@@ -165,11 +180,16 @@ public class ChatServiceImpl implements ChatService {
         // ② 取历史（在存完用户消息之后取，上下文才完整）
         List<AiServiceClient.HistoryItem> history = loadHistory(conversationId);
 
-        // ③ 累积器：引用和回答都要等到 done 才能一起落库
+        // ③ 累积器：引用、工具调度轨迹和回答都要等到 done 才能一起落库
         List<AiServiceClient.Source> collected = new ArrayList<>();
+        List<ChatToolTraceVO> collectedTraces = new ArrayList<>();
+        Map<String, ChatToolTraceVO> traceByCallId = new HashMap<>();
         StringBuilder streamed = new StringBuilder();
 
-        String effectiveKbIds = kbId == null ? null : knowledgeBaseService.resolveDualTrackKbIds(kbId);
+        boolean enableAgent = Boolean.TRUE.equals(dto.getEnableAgent());
+        String effectiveKbIds = kbId != null
+                ? knowledgeBaseService.resolveDualTrackKbIds(kbId)
+                : (enableAgent ? knowledgeBaseService.resolveSearchScopeKbIds(null) : null);
         aiClient.chatStream(new AiServiceClient.ChatRequest(
                 String.valueOf(userId),
                 effectiveKbIds,
@@ -179,7 +199,7 @@ public class ChatServiceImpl implements ChatService {
                 Boolean.TRUE.equals(dto.getEnableRerank()),
                 dto.getPromptId(),
                 history,
-                Boolean.TRUE.equals(dto.getEnableAgent())), new AiServiceClient.ChatStreamHandler() {
+                enableAgent), new AiServiceClient.ChatStreamHandler() {
 
             @Override
             public void onSources(List<AiServiceClient.Source> sources,
@@ -196,12 +216,37 @@ public class ChatServiceImpl implements ChatService {
             @Override
             public void onToolCall(String callId, String toolName, String displayName,
                                    String toolType, Map<String, Object> arguments, Integer step) {
+                String safeCallId = StringUtils.hasText(callId) ? callId : ("call_" + collectedTraces.size());
+                ChatToolTraceVO trace = new ChatToolTraceVO()
+                        .setCallId(safeCallId)
+                        .setToolName(toolName)
+                        .setDisplayName(StringUtils.hasText(displayName) ? displayName : toolName)
+                        .setToolType(StringUtils.hasText(toolType) ? toolType : "BUILTIN")
+                        .setArguments(arguments != null ? arguments : Map.of())
+                        .setStep(Objects.requireNonNullElse(step, 1))
+                        .setStatus("running");
+                collectedTraces.add(trace);
+                traceByCallId.put(safeCallId, trace);
                 handler.onToolCall(callId, toolName, displayName, toolType, arguments, step);
             }
 
             @Override
             public void onToolResult(String callId, String toolName, String displayName,
                                      boolean success, int durationMs, String summary, Integer step) {
+                ChatToolTraceVO trace = StringUtils.hasText(callId) ? traceByCallId.get(callId) : null;
+                if (trace == null) {
+                    trace = new ChatToolTraceVO()
+                            .setCallId(StringUtils.hasText(callId) ? callId : ("call_" + collectedTraces.size()))
+                            .setToolName(toolName)
+                            .setDisplayName(StringUtils.hasText(displayName) ? displayName : toolName)
+                            .setToolType("BUILTIN")
+                            .setArguments(Map.of())
+                            .setStep(Objects.requireNonNullElse(step, 1));
+                    collectedTraces.add(trace);
+                }
+                trace.setStatus(success ? "success" : "error")
+                        .setDurationMs(durationMs)
+                        .setSummary(summary);
                 handler.onToolResult(callId, toolName, displayName, success, durationMs, summary, step);
             }
 
@@ -218,12 +263,13 @@ public class ChatServiceImpl implements ChatService {
                 String answer = fullAnswer != null ? fullAnswer : streamed.toString();
 
                 Long assistantId = saveMessage(conversationId, userId,
-                        ChatConstants.ROLE_ASSISTANT, answer, conversation.getModelName());
+                        ChatConstants.ROLE_ASSISTANT, answer, conversation.getModelName(),
+                        serializeToolTrace(collectedTraces));
                 List<SourceVO> sources = saveSources(assistantId, collected);
                 touchConversation(conversationId);
 
-                log.info("流式对话完成 conversationId={} 回答 {} 字，引用 {} 条",
-                        conversationId, answer.length(), sources.size());
+                log.info("流式对话完成 conversationId={} 回答 {} 字，引用 {} 条，工具轨迹 {} 条",
+                        conversationId, answer.length(), sources.size(), collectedTraces.size());
 
                 handler.onDone(String.valueOf(assistantId), answer, hasAnswer);
             }
@@ -412,15 +458,53 @@ public class ChatServiceImpl implements ChatService {
 
     private Long saveMessage(Long conversationId, Long userId, String role,
                              String content, String modelName) {
+        return saveMessage(conversationId, userId, role, content, modelName, null);
+    }
+
+    private Long saveMessage(Long conversationId, Long userId, String role,
+                             String content, String modelName, String toolTraceJson) {
         ChatMessage message = new ChatMessage()
                 .setConversationId(conversationId)
                 .setUserId(userId)
                 .setRole(role)
                 .setContent(content == null ? "" : content)
                 .setModelName(modelName)
+                .setToolTraceJson(toolTraceJson)
                 .setCreatedAt(LocalDateTime.now());
         messageMapper.insert(message);
         return message.getId();
+    }
+
+    private List<ChatToolTraceVO> toToolTraceVOs(List<AiServiceClient.ToolTraceItem> items) {
+        if (items == null || items.isEmpty()) {
+            return List.of();
+        }
+        List<ChatToolTraceVO> list = new ArrayList<>(items.size());
+        for (AiServiceClient.ToolTraceItem item : items) {
+            list.add(new ChatToolTraceVO()
+                    .setCallId(item.callId())
+                    .setToolName(item.toolName())
+                    .setDisplayName(StringUtils.hasText(item.displayName()) ? item.displayName() : item.toolName())
+                    .setToolType(StringUtils.hasText(item.toolType()) ? item.toolType() : "BUILTIN")
+                    .setArguments(item.arguments() != null ? item.arguments() : Map.of())
+                    .setStep(Objects.requireNonNullElse(item.step(), 1))
+                    .setStatus(Boolean.FALSE.equals(item.success()) ? "error" : "success")
+                    .setDurationMs(item.durationMs())
+                    .setSummary(item.summary()));
+        }
+        return list;
+    }
+
+    private String serializeToolTrace(List<ChatToolTraceVO> traceList) {
+        if (traceList == null || traceList.isEmpty()) {
+            return null;
+        }
+        try {
+            return objectMapper.writeValueAsString(traceList);
+        } catch (JsonProcessingException e) {
+            log.warn("序列化 Agent 工具调度轨迹失败，本次不落库轨迹：{}", e.getMessage());
+            return null;
+        }
     }
 
     /**

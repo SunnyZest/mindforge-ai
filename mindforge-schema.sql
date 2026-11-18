@@ -254,6 +254,7 @@ CREATE TABLE `chat_message` (
   `content` longtext NOT NULL,
   `token_count` int DEFAULT NULL,
   `model_name` varchar(128) DEFAULT NULL,
+  `tool_trace_json` text COMMENT 'Agent 工具调度轨迹 JSON（仅 Agent 模式助手消息有值）',
   `prompt_tokens` int DEFAULT NULL,
   `completion_tokens` int DEFAULT NULL,
   `finish_reason` varchar(64) DEFAULT NULL,

@@ -42,4 +42,8 @@ public interface AdminAgentService {
     AgentSkillVO updateSkill(Long id, AgentSkillUpdateDTO dto);
 
     void deleteSkill(Long id);
+
+    AiServiceClient.AgentRuntimeStatusData getRuntimeStatus();
+
+    AiServiceClient.AgentRuntimeStatusData refreshRuntimeConfig();
 }

@@ -45,6 +45,22 @@ public class AdminAgentController {
         this.adminAgentService = adminAgentService;
     }
 
+    // ---------- 运行态同步快照与手动热刷新 ----------
+
+    @Operation(summary = "查询 AI 引擎当前内存加载的 Agent 工具/技能状态快照")
+    @GetMapping("/status")
+    @PreAuthorize("hasAuthority('admin:agent:manage')")
+    public Result<AiServiceClient.AgentRuntimeStatusData> runtimeStatus() {
+        return Result.success(adminAgentService.getRuntimeStatus());
+    }
+
+    @Operation(summary = "立即将数据库最新 Agent 工具与技能同步到 AI 引擎内存")
+    @PostMapping("/refresh")
+    @PreAuthorize("hasAuthority('admin:agent:manage')")
+    public Result<AiServiceClient.AgentRuntimeStatusData> refreshRuntime() {
+        return Result.success(adminAgentService.refreshRuntimeConfig());
+    }
+
     // ---------- 工具箱管理 ----------
 
     @Operation(summary = "查询 Agent 工具列表")

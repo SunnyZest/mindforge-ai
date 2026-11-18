@@ -14,6 +14,18 @@
 
 
 -- ============================================================
+-- 2026-11-18  chat_message 新增 tool_trace_json 列（持久化 Agent 工具调用轨迹）
+--
+-- 背景：开启「求职 Agent」模式时，SSE 会实时推送 tool_call / tool_result 调度轨迹；
+--      此前仅正文与 chat_source 落库，刷新页面或重开历史会话后工具轨迹卡片会消失。
+--      增加 tool_trace_json 列后，历史对话与回收站快照均可完整回放 Agent 思考与调度链路。
+-- ============================================================
+
+ALTER TABLE `chat_message`
+ ADD COLUMN `tool_trace_json` text COMMENT 'Agent 工具调度轨迹 JSON（仅 Agent 模式助手消息有值）' AFTER `model_name`;
+
+
+-- ============================================================
 -- 2026-11-18  新增 Agent 动态工具注册表（sys_agent_tool）+ 技能表（sys_agent_skill）+ 权限码 admin:agent:manage(60)
 --
 -- 背景：落地求职助手 Agent（Function Calling 多工具调度），同时支持管理端灵活扩展工具与技能：

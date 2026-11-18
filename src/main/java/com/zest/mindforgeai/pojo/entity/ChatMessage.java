@@ -45,6 +45,9 @@ public class ChatMessage implements Serializable {
 
     private String modelName;
 
+    @Schema(description = "Agent 工具调度轨迹 JSON（仅 Agent 模式助手消息有值）")
+    private String toolTraceJson;
+
     private Integer promptTokens;
 
     private Integer completionTokens;

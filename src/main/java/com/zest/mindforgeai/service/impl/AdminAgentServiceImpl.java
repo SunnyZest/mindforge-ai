@@ -28,6 +28,8 @@ import com.zest.mindforgeai.utils.SecurityUtils;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.util.StringUtils;
 
 import java.util.ArrayList;
@@ -35,6 +37,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.regex.Pattern;
 
@@ -115,9 +118,9 @@ public class AdminAgentServiceImpl implements AdminAgentService {
                 .setMcpToolName(TYPE_MCP_HTTP.equals(toolType)
                         ? (StringUtils.hasText(dto.getMcpToolName()) ? dto.getMcpToolName().trim() : code)
                         : null)
-                .setTimeoutSeconds(dto.getTimeoutSeconds() == null ? 15 : dto.getTimeoutSeconds())
-                .setStatus(dto.getStatus() == null ? 1 : (dto.getStatus() == 0 ? 0 : 1))
-                .setSortOrder(dto.getSortOrder() == null ? 100 : dto.getSortOrder());
+                .setTimeoutSeconds(Objects.requireNonNullElse(dto.getTimeoutSeconds(), 15))
+                .setStatus(normalizeStatus(dto.getStatus(), 1))
+                .setSortOrder(Objects.requireNonNullElse(dto.getSortOrder(), 100));
 
         applyAuthHeaders(entity, dto.getAuthHeaders());
         toolMapper.insert(entity);
@@ -128,7 +131,7 @@ public class AdminAgentServiceImpl implements AdminAgentService {
                 String.valueOf(entity.getId()),
                 Map.of("code", code, "toolType", toolType, "name", entity.getName()));
 
-        aiServiceClient.refreshAgentConfigQuietly();
+        refreshAgentConfigAfterCommit();
         return AgentToolVO.of(toolMapper.selectById(entity.getId()));
     }
 
@@ -152,7 +155,7 @@ public class AdminAgentServiceImpl implements AdminAgentService {
             existing.setTimeoutSeconds(dto.getTimeoutSeconds());
         }
         if (dto.getStatus() != null) {
-            existing.setStatus(dto.getStatus() == 0 ? 0 : 1);
+            existing.setStatus(normalizeStatus(dto.getStatus(), 1));
         }
         if (dto.getSortOrder() != null) {
             existing.setSortOrder(dto.getSortOrder());
@@ -184,7 +187,7 @@ public class AdminAgentServiceImpl implements AdminAgentService {
                 String.valueOf(existing.getId()),
                 Map.of("code", existing.getCode(), "status", existing.getStatus()));
 
-        aiServiceClient.refreshAgentConfigQuietly();
+        refreshAgentConfigAfterCommit();
         return AgentToolVO.of(toolMapper.selectById(existing.getId()));
     }
 
@@ -207,7 +210,7 @@ public class AdminAgentServiceImpl implements AdminAgentService {
                 String.valueOf(id),
                 Map.of("code", existing.getCode(), "toolType", existing.getToolType()));
 
-        aiServiceClient.refreshAgentConfigQuietly();
+        refreshAgentConfigAfterCommit();
     }
 
     @Override
@@ -251,7 +254,7 @@ public class AdminAgentServiceImpl implements AdminAgentService {
         return aiServiceClient.discoverMcpTools(new AiServiceClient.McpDiscoverRequest(
                 dto.getServerUrl().trim(),
                 dto.getAuthHeaders() == null ? Map.of() : dto.getAuthHeaders(),
-                dto.getTimeoutSeconds() == null ? 15 : dto.getTimeoutSeconds()));
+                Objects.requireNonNullElse(dto.getTimeoutSeconds(), 15)));
     }
 
     @Override
@@ -274,7 +277,7 @@ public class AdminAgentServiceImpl implements AdminAgentService {
                     .setHttpUrl(dto.getServerUrl().trim())
                     .setHttpMethod("POST")
                     .setMcpToolName(remoteName)
-                    .setTimeoutSeconds(dto.getTimeoutSeconds() == null ? 15 : dto.getTimeoutSeconds())
+                    .setTimeoutSeconds(Objects.requireNonNullElse(dto.getTimeoutSeconds(), 15))
                     .setStatus(1)
                     .setSortOrder(200);
 
@@ -289,7 +292,7 @@ public class AdminAgentServiceImpl implements AdminAgentService {
                 dto.getServerUrl().trim(),
                 Map.of("count", imported.size(), "codes", imported.stream().map(AgentToolVO::getCode).toList()));
 
-        aiServiceClient.refreshAgentConfigQuietly();
+        refreshAgentConfigAfterCommit();
         return imported;
     }
 
@@ -321,8 +324,8 @@ public class AdminAgentServiceImpl implements AdminAgentService {
                 .setInstructionMarkdown(dto.getInstructionMarkdown().trim())
                 .setRecommendedTools(dto.getRecommendedTools() != null ? dto.getRecommendedTools().trim() : null)
                 .setIsBuiltin(0)
-                .setStatus(dto.getStatus() == null ? 1 : (dto.getStatus() == 0 ? 0 : 1))
-                .setSortOrder(dto.getSortOrder() == null ? 100 : dto.getSortOrder());
+                .setStatus(normalizeStatus(dto.getStatus(), 1))
+                .setSortOrder(Objects.requireNonNullElse(dto.getSortOrder(), 100));
 
         skillMapper.insert(entity);
 
@@ -332,7 +335,7 @@ public class AdminAgentServiceImpl implements AdminAgentService {
                 String.valueOf(entity.getId()),
                 Map.of("code", code, "name", entity.getName()));
 
-        aiServiceClient.refreshAgentConfigQuietly();
+        refreshAgentConfigAfterCommit();
         return AgentSkillVO.of(skillMapper.selectById(entity.getId()));
     }
 
@@ -357,7 +360,7 @@ public class AdminAgentServiceImpl implements AdminAgentService {
             existing.setRecommendedTools(dto.getRecommendedTools().trim());
         }
         if (dto.getStatus() != null) {
-            existing.setStatus(dto.getStatus() == 0 ? 0 : 1);
+            existing.setStatus(normalizeStatus(dto.getStatus(), 1));
         }
         if (dto.getSortOrder() != null) {
             existing.setSortOrder(dto.getSortOrder());
@@ -371,7 +374,7 @@ public class AdminAgentServiceImpl implements AdminAgentService {
                 String.valueOf(existing.getId()),
                 Map.of("code", existing.getCode(), "status", existing.getStatus()));
 
-        aiServiceClient.refreshAgentConfigQuietly();
+        refreshAgentConfigAfterCommit();
         return AgentSkillVO.of(skillMapper.selectById(existing.getId()));
     }
 
@@ -394,10 +397,44 @@ public class AdminAgentServiceImpl implements AdminAgentService {
                 String.valueOf(id),
                 Map.of("code", existing.getCode()));
 
-        aiServiceClient.refreshAgentConfigQuietly();
+        refreshAgentConfigAfterCommit();
+    }
+
+    @Override
+    public AiServiceClient.AgentRuntimeStatusData getRuntimeStatus() {
+        return aiServiceClient.getAgentRuntimeStatus();
+    }
+
+    @Override
+    public AiServiceClient.AgentRuntimeStatusData refreshRuntimeConfig() {
+        return aiServiceClient.refreshAgentConfig();
     }
 
     // ==================== 内部校验与加解密助手 ====================
+
+    /**
+     * 在当前数据库事务提交后再通知 Python 拉取最新配置。
+     * 若在 @Transactional 内部直接发 HTTP，Python 回调 Java 查询时在 MySQL REPEATABLE READ 下会读到未提交的旧数据。
+     */
+    private void refreshAgentConfigAfterCommit() {
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    aiServiceClient.refreshAgentConfigQuietly();
+                }
+            });
+        } else {
+            aiServiceClient.refreshAgentConfigQuietly();
+        }
+    }
+
+    private static Integer normalizeStatus(Integer status, int defaultVal) {
+        if (status == null) {
+            return defaultVal;
+        }
+        return status == 0 ? 0 : 1;
+    }
 
     private void ensureToolCodeUnique(String code, Long excludeId) {
         Long count = toolMapper.selectCount(new LambdaQueryWrapper<SysAgentTool>()
