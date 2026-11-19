@@ -359,7 +359,7 @@ class UserProfileApiTest extends AbstractApiTest {
     @DisplayName("校验：用户名太短 / 邮箱格式错 / 密码太短 → 40001")
     void registerValidatesInput() {
         post("/app/auth/register", null, Map.of(
-                        "username", "ab",
+                        "username", "a",
                         "email", "short@test.local",
                         "code", "123456",
                         "password", "reg-123456"))

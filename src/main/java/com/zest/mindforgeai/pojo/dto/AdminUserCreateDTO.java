@@ -18,10 +18,10 @@ import java.util.List;
 @Data
 public class AdminUserCreateDTO {
 
-    @Schema(description = "用户名（3-20 位中英文字符、数字或下划线）", example = "zhangsan")
+    @Schema(description = "用户名（2-20 位中英文字符、数字或下划线）", example = "zhangsan")
     @NotBlank(message = "用户名不能为空")
-    @Size(min = 3, max = 20, message = "用户名长度需在 3-20 之间")
-    @Pattern(regexp = "^[a-zA-Z0-9_\\u4e00-\\u9fa5]{3,20}$", message = "用户名需为 3-20 位中文字符、英文字母、数字或下划线")
+    @Size(min = 2, max = 20, message = "用户名长度需在 2-20 之间")
+    @Pattern(regexp = "^[a-zA-Z0-9_\\u4e00-\\u9fa5]{2,20}$", message = "用户名需为 2-20 位中文字符、英文字母、数字或下划线")
     private String username;
 
     @Schema(description = "邮箱", example = "test@example.com")

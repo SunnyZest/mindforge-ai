@@ -200,7 +200,7 @@ class AdminUserApiTest extends AbstractApiTest {
     @Test
     @DisplayName("创建：参数校验（用户名过短 / 邮箱格式 / 密码过短）→ 40001")
     void createUserValidatesInput() {
-        post("/admin/users", adminToken, Map.of("username", "ab", "password", "whatever-123"))
+        post("/admin/users", adminToken, Map.of("username", "a", "password", "whatever-123"))
                 .assertCode(ErrorCode.PARAM_INVALID.getCode());
         post("/admin/users", adminToken, Map.of(
                 "username", "au_bad_mail", "email", "not-an-email", "password", "whatever-123"))
