@@ -58,18 +58,17 @@ public class ReminderServiceImpl implements ReminderService {
     @Override
     public int remindUpcomingEvents() {
         if (!mailSender.isConfigured()) {
-            log.warn("日程提醒跳过：邮件通道未配置（spring.mail.username 为空）");
+            log.warn("[method=remindUpcomingEvents] 日程提醒跳过：邮件通道未配置（spring.mail.username 为空）");
             return 0;
         }
 
-        // ⚠️ 必须截断到秒。reminded_at 是 datetime(0)，带纳秒写进去会被库截断，
-        //    后面按这个时间戳反查就一条都查不到 —— 表现为「抢到了但邮件正文是空的」。
+        // ⚠️ 必须截断到秒。reminded_at 是 datetime(0)，带纳秒写进去会被库截断
         LocalDateTime now = LocalDateTime.now().withNano(0);
         LocalDateTime to = now.plusHours(properties.getAheadHours());
 
         List<Long> userIds = jobEventMapper.selectRemindableUserIds(now, to, properties.getMaxFail());
         if (userIds.isEmpty()) {
-            log.debug("日程提醒：窗口 {} ~ {} 内没有待提醒的日程", now, to);
+            log.debug("[method=remindUpcomingEvents] 日程提醒：窗口 {} ~ {} 内没有待提醒的日程", now, to);
             return 0;
         }
 
@@ -78,43 +77,53 @@ public class ReminderServiceImpl implements ReminderService {
         int failed = 0;
 
         for (Long userId : userIds) {
-            // 抢占：受影响行数 = 0 说明别的实例先抢到了（或这批刚被用户改成 DONE / 取消），直接放过
-            int claimed = jobEventMapper.claimReminder(userId, now, to, now, properties.getMaxFail());
-            if (claimed == 0) {
-                lostRace++;
-                continue;
-            }
-
-            List<JobEvent> events = jobEventMapper.selectClaimedEvents(userId, now);
-            if (events.isEmpty()) {
-                // 抢到了却查不到，只可能是时间戳精度问题；记 WARN 便于以后排查
-                log.warn("日程提醒：抢占成功但按时间戳查不到日程 userId={} remindedAt={}", userId, now);
-                continue;
-            }
-
-            try {
-                User user = userMapper.selectById(userId);
-                if (user == null) {
-                    // 抢占和发信之间账号被删了。回滚没有意义（这行数据马上会被清理），
-                    // 但也不能留在「已提醒」状态里装作发过了
-                    log.info("日程提醒跳过：用户已不存在 userId={}", userId);
-                    rollback(events);
-                    continue;
-                }
-                mailSender.sendReminder(user, events);
+            int result = dispatchUserReminder(userId, now, to);
+            if (result == 1) {
                 sent++;
-            } catch (Exception e) {
-                // ★ 单个用户失败不能中断整轮：一个打错的邮箱不该让后面几十个人都收不到提醒
+            } else if (result == 0) {
+                lostRace++;
+            } else {
                 failed++;
-                rollback(events);
-                log.error("日程提醒发送失败 userId={} 条数={}，已回滚等待重试",
-                        userId, events.size(), e);
             }
         }
 
-        log.info("日程提醒完成 候选用户={} 已发送={} 抢占失败={} 发送失败={}",
+        log.info("[method=remindUpcomingEvents] 日程提醒完成 候选用户={} 已发送={} 抢占失败={} 发送失败={}",
                 userIds.size(), sent, lostRace, failed);
         return sent;
+    }
+
+    /**
+     * 处理单个用户的日程提醒抢占与邮件发送。
+     *
+     * @return 1 成功发送, 0 抢占未命中, -1 发送异常或用户不存在（已回滚）
+     */
+    private int dispatchUserReminder(Long userId, LocalDateTime now, LocalDateTime to) {
+        int claimed = jobEventMapper.claimReminder(userId, now, to, now, properties.getMaxFail());
+        if (claimed == 0) {
+            return 0;
+        }
+
+        List<JobEvent> events = jobEventMapper.selectClaimedEvents(userId, now);
+        if (events.isEmpty()) {
+            log.warn("[method=dispatchUserReminder] 抢占成功但按时间戳查不到日程 userId={} remindedAt={}", userId, now);
+            return -1;
+        }
+
+        try {
+            User user = userMapper.selectById(userId);
+            if (user == null) {
+                log.info("[method=dispatchUserReminder] 日程提醒跳过：用户已不存在 userId={}", userId);
+                rollback(events);
+                return -1;
+            }
+            mailSender.sendReminder(user, events);
+            return 1;
+        } catch (Exception e) {
+            rollback(events);
+            log.error("[method=dispatchUserReminder] 日程提醒发送失败 userId={} 条数={}，已回滚等待重试",
+                    userId, events.size(), e);
+            return -1;
+        }
     }
 
     /**

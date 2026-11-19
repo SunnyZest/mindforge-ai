@@ -254,10 +254,25 @@ public class OfferServiceImpl extends ServiceImpl<JobOfferMapper, JobOffer> impl
         }
 
         List<JobOffer> offers = requireOwnedAll(ids);
-
         Map<String, Double> weights = normalizeWeights(dto);
 
-        // 算加权总分
+        List<OfferCompareVO.Item> items = buildRankedCompareItems(offers, weights);
+        Map<String, List<String>> bestByDimension = collectBestByDimension(offers);
+        markBestDimensions(items, bestByDimension);
+
+        OfferCompareVO vo = new OfferCompareVO();
+        vo.setOfferIds(ids.stream().map(String::valueOf).toList());
+        vo.setWeights(weights);
+        vo.setOffers(items);
+        vo.setBestByDimension(bestByDimension);
+        vo.setRecommendation(buildRecommendation(items, weights, bestByDimension));
+
+        log.info("[method=compare] Offer 对比：{} 个，冠军={}（{} 分）",
+                items.size(), items.get(0).getCompanyName(), items.get(0).getTotalScore());
+        return vo;
+    }
+
+    private List<OfferCompareVO.Item> buildRankedCompareItems(List<JobOffer> offers, Map<String, Double> weights) {
         List<OfferCompareVO.Item> items = new ArrayList<>(offers.size());
         for (JobOffer offer : offers) {
             OfferCompareVO.Item item = new OfferCompareVO.Item();
@@ -275,25 +290,12 @@ public class OfferServiceImpl extends ServiceImpl<JobOfferMapper, JobOffer> impl
             items.add(item);
         }
 
-        // 按总分降序；同分时按公司名稳定排序，避免每次调用顺序抖动
         items.sort(Comparator.comparing(OfferCompareVO.Item::getTotalScore).reversed()
                 .thenComparing(OfferCompareVO.Item::getCompanyName,
                         Comparator.nullsLast(Comparator.naturalOrder())));
 
         assignRanks(items);
-        Map<String, List<String>> bestByDimension = collectBestByDimension(offers);
-        markBestDimensions(items, bestByDimension);
-
-        OfferCompareVO vo = new OfferCompareVO();
-        vo.setOfferIds(ids.stream().map(String::valueOf).toList());
-        vo.setWeights(weights);
-        vo.setOffers(items);
-        vo.setBestByDimension(bestByDimension);
-        vo.setRecommendation(buildRecommendation(items, weights, bestByDimension));
-
-        log.info("Offer 对比：{} 个，冠军={}（{} 分）",
-                items.size(), items.get(0).getCompanyName(), items.get(0).getTotalScore());
-        return vo;
+        return items;
     }
 
     /* ---------- 对比算法 ---------- */
@@ -396,50 +398,61 @@ public class OfferServiceImpl extends ServiceImpl<JobOfferMapper, JobOffer> impl
             return "";
         }
         OfferCompareVO.Item top = sorted.get(0);
-        StringBuilder sb = new StringBuilder();
+        OfferCompareVO.Item runnerUp = sorted.size() > 1 ? sorted.get(1) : null;
 
-        boolean tie = sorted.size() > 1
-                && top.getTotalScore() - sorted.get(1).getTotalScore() < TIE_THRESHOLD;
+        StringBuilder recommendation = new StringBuilder(formatRankingSummary(top, runnerUp));
+        appendDominantDimensionWarning(recommendation, top, sorted, weights, bestByDimension);
+        return recommendation.toString();
+    }
 
-        if (tie && top.getTotalScore().equals(sorted.get(1).getTotalScore())) {
-            sb.append(String.format("%s 和 %s 总分相同（%.2f）—— 按你的权重算完全打平，",
-                    top.getCompanyName(), sorted.get(1).getCompanyName(), top.getTotalScore()));
-            sb.append("建议回到「哪一家你更愿意每天去上班」这种算不进表里的问题上做判断。");
-        } else if (tie) {
-            sb.append(String.format("前两名很接近（%s %.2f 分 vs %s %.2f 分）—— ",
+    private String formatRankingSummary(OfferCompareVO.Item top, OfferCompareVO.Item runnerUp) {
+        boolean tie = runnerUp != null
+                && top.getTotalScore() - runnerUp.getTotalScore() < TIE_THRESHOLD;
+
+        if (tie && top.getTotalScore().equals(runnerUp.getTotalScore())) {
+            return String.format("%s 和 %s 总分相同（%.2f）—— 按你的权重算完全打平，建议回到「哪一家你更愿意每天去上班」这种算不进表里的问题上做判断。",
+                    top.getCompanyName(), runnerUp.getCompanyName(), top.getTotalScore());
+        }
+        if (tie) {
+            return String.format("前两名很接近（%s %.2f 分 vs %s %.2f 分）—— 差距在你的判断误差内，可以看哪家的「短板」你更能接受。",
                     top.getCompanyName(), top.getTotalScore(),
-                    sorted.get(1).getCompanyName(), sorted.get(1).getTotalScore()));
-            sb.append("差距在你的判断误差内，可以看哪家的「短板」你更能接受。");
-        } else {
-            sb.append(String.format("按你设的权重，%s（%.2f 分）更合适",
-                    top.getCompanyName(), top.getTotalScore()));
-            List<String> leadDims = top.getBestDimensions();
-            if (!leadDims.isEmpty()) {
-                sb.append("：它在")
-                        .append(leadDims.stream().map(DIM_LABELS::get).reduce((a, b) -> a + "、" + b).orElse(""))
-                        .append("上是最高的");
-            }
-            sb.append("。");
+                    runnerUp.getCompanyName(), runnerUp.getTotalScore());
         }
 
-        // ★ 容易被忽略的提醒：权重最重的那一维，冠军却不是最优 —— 值得让他再想想
+        StringBuilder summary = new StringBuilder(String.format("按你设的权重，%s（%.2f 分）更合适",
+                top.getCompanyName(), top.getTotalScore()));
+        List<String> leadDims = top.getBestDimensions();
+        if (!leadDims.isEmpty()) {
+            summary.append("：它在")
+                    .append(leadDims.stream().map(DIM_LABELS::get).reduce((prev, curr) -> prev + "、" + curr).orElse(""))
+                    .append("上是最高的");
+        }
+        summary.append("。");
+        return summary.toString();
+    }
+
+    private void appendDominantDimensionWarning(StringBuilder builder,
+                                                OfferCompareVO.Item top,
+                                                List<OfferCompareVO.Item> sorted,
+                                                Map<String, Double> weights,
+                                                Map<String, List<String>> bestByDimension) {
         String dominantDim = weights.entrySet().stream()
                 .max(Map.Entry.comparingByValue())
                 .filter(e -> e.getValue() >= DOMINANT_WEIGHT)
                 .map(Map.Entry::getKey)
                 .orElse(null);
-        if (dominantDim != null && !bestByDimension.getOrDefault(dominantDim, List.of()).contains(top.getOfferId())) {
-            List<String> winners = bestByDimension.getOrDefault(dominantDim, List.of());
-            String winnerNames = sorted.stream()
-                    .filter(i -> winners.contains(i.getOfferId()))
-                    .map(OfferCompareVO.Item::getCompanyName)
-                    .reduce((a, b) -> a + "、" + b)
-                    .orElse("");
-            sb.append(String.format(" ⚠️ 你给「%s」的权重最重（%.0f%%），但这一维最优的是 %s —— 如果这点对你很重要，值得再权衡一下。",
-                    DIM_LABELS.get(dominantDim), weights.get(dominantDim) * 100, winnerNames));
+        if (dominantDim == null || bestByDimension.getOrDefault(dominantDim, List.of()).contains(top.getOfferId())) {
+            return;
         }
 
-        return sb.toString();
+        List<String> winners = bestByDimension.getOrDefault(dominantDim, List.of());
+        String winnerNames = sorted.stream()
+                .filter(item -> winners.contains(item.getOfferId()))
+                .map(OfferCompareVO.Item::getCompanyName)
+                .reduce((prev, curr) -> prev + "、" + curr)
+                .orElse("");
+        builder.append(String.format(" ⚠️ 你给「%s」的权重最重（%.0f%%），但这一维最优的是 %s —— 如果这点对你很重要，值得再权衡一下。",
+                DIM_LABELS.get(dominantDim), weights.get(dominantDim) * 100, winnerNames));
     }
 
     /* ---------- 内部工具 ---------- */

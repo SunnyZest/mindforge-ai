@@ -231,7 +231,6 @@ public class AdminDocumentServiceImpl implements AdminDocumentService {
     }
 
     @Override
-    @Transactional(rollbackFor = Exception.class)
     public AdminDocumentVO importUrl(Long knowledgeBaseId, String url) {
         if (!StringUtils.hasText(url) || (!url.startsWith("http://") && !url.startsWith("https://"))) {
             throw new BizException(ErrorCode.PARAM_INVALID, "URL 格式不合法，必须以 http:// 或 https:// 开头");
@@ -242,46 +241,18 @@ public class AdminDocumentServiceImpl implements AdminDocumentService {
             throw new BizException(ErrorCode.KNOWLEDGE_BASE_NOT_FOUND);
         }
 
-        log.info("管理端开始抓取网页导入知识库 kbId={} url={}", knowledgeBaseId, url);
+        log.info("[method=importUrl] 管理端开始抓取网页导入知识库 kbId={} url={}", knowledgeBaseId, url);
         AiServiceClient.UrlExtractData extractData = aiServiceClient.extractUrl(url);
         if (extractData == null || !StringUtils.hasText(extractData.content())) {
             throw new BizException(ErrorCode.SYSTEM_ERROR, "未能从指定 URL 提取到有效正文");
         }
 
         String rawTitle = StringUtils.hasText(extractData.title()) ? extractData.title().trim() : "web_article";
-        String cleanTitle = rawTitle.replaceAll("[\\\\/:*?\"<>|]", "_");
-        if (cleanTitle.length() > 80) {
-            cleanTitle = cleanTitle.substring(0, 80);
-        }
-        String fileName = cleanTitle + ".md";
+        String fileName = generateMarkdownFileName(rawTitle);
+        SysFile sysFile = uploadMarkdownContent(rawTitle, url, extractData.content(), fileName);
 
-        String mdContent = String.format("# %s\n\n> 来源网页: %s\n\n%s\n",
-                rawTitle, url.trim(), extractData.content());
-        byte[] bytes = mdContent.getBytes(StandardCharsets.UTF_8);
-
-        SysFile sysFile = fileService.uploadBytes(bytes, fileName, "text/markdown;charset=UTF-8", FileService.BIZ_DOCUMENT);
-
-        // 只有落库这一步需要原子性 —— 抓取网页和上传 OSS 都要几十秒，
-        // 包进事务会一直占着数据库连接，几个管理员同时导入就能把连接池耗光。
-        // （项目红线：AI/网络调用绝不包事务）
-        Long documentId = transactionTemplate.execute(status -> {
-            Document doc = new Document()
-                    .setUserId(kb.getUserId())
-                    .setKnowledgeBaseId(knowledgeBaseId)
-                    .setFileId(sysFile.getId())
-                    .setFileName(fileName)
-                    .setFileType("MD")
-                    .setFileUrl(sysFile.getObjectKey())
-                    .setFileSize(sysFile.getFileSize())
-                    .setContentHash(sysFile.getContentHash())
-                    .setParseStatus(DocumentStatusUtils.PENDING)
-                    .setChunkStatus(DocumentStatusUtils.PENDING)
-                    .setVectorStatus(DocumentStatusUtils.PENDING);
-            documentMapper.insert(doc);
-            return doc.getId();
-        });
-
-        log.info("管理端网页导入文档成功 documentId={} kbId={} fileName={} charCount={}",
+        Long documentId = insertImportedDocument(kb, sysFile, fileName);
+        log.info("[method=importUrl] 管理端网页导入文档成功 documentId={} kbId={} fileName={} charCount={}",
                 documentId, knowledgeBaseId, fileName, extractData.charCount());
 
         Map<String, Object> detail = new LinkedHashMap<>();
@@ -298,48 +269,51 @@ public class AdminDocumentServiceImpl implements AdminDocumentService {
         return getDetail(documentId);
     }
 
+    private String generateMarkdownFileName(String rawTitle) {
+        String cleanTitle = rawTitle.replaceAll("[\\\\/:*?\"<>|]", "_");
+        if (cleanTitle.length() > 80) {
+            cleanTitle = cleanTitle.substring(0, 80);
+        }
+        return cleanTitle + ".md";
+    }
+
+    private SysFile uploadMarkdownContent(String rawTitle, String url, String content, String fileName) {
+        String mdContent = String.format("# %s\n\n> 来源网页: %s\n\n%s\n",
+                rawTitle, url.trim(), content);
+        byte[] bytes = mdContent.getBytes(StandardCharsets.UTF_8);
+        return fileService.uploadBytes(bytes, fileName, "text/markdown;charset=UTF-8", FileService.BIZ_DOCUMENT);
+    }
+
+    private Long insertImportedDocument(KnowledgeBase kb, SysFile sysFile, String fileName) {
+        return transactionTemplate.execute(status -> {
+            Document doc = new Document()
+                    .setUserId(kb.getUserId())
+                    .setKnowledgeBaseId(kb.getId())
+                    .setFileId(sysFile.getId())
+                    .setFileName(fileName)
+                    .setFileType("MD")
+                    .setFileUrl(sysFile.getObjectKey())
+                    .setFileSize(sysFile.getFileSize())
+                    .setContentHash(sysFile.getContentHash())
+                    .setParseStatus(DocumentStatusUtils.PENDING)
+                    .setChunkStatus(DocumentStatusUtils.PENDING)
+                    .setVectorStatus(DocumentStatusUtils.PENDING);
+            documentMapper.insert(doc);
+            return doc.getId();
+        });
+    }
+
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void updateStatus(Long id, DocumentStatusUpdateDTO dto) {
         Document doc = requireExists(id);
-
-        validateStatus("解析状态", dto.getParseStatus(), ALLOWED_PARSE);
-        validateStatus("分块状态", dto.getChunkStatus(), ALLOWED_CHUNK);
-        validateStatus("向量化状态", dto.getVectorStatus(), ALLOWED_VECTOR);
-
-        // 一个字段都没传就是空操作，直接报错 —— 比静默返回 200 好：
-        // 管理员会以为改成功了，实际什么都没变
-        if (dto.getParseStatus() == null && dto.getChunkStatus() == null
-                && dto.getVectorStatus() == null && dto.getErrorMessage() == null
-                && dto.getPageCount() == null) {
-            throw new BizException(ErrorCode.PARAM_INVALID, "至少要指定一个要修改的字段");
-        }
+        validateStatusUpdate(dto);
 
         String before = DocumentStatusUtils.aggregate(doc);
-
-        // 只 set 有值的字段 —— null 表示「这个阶段还没到，别动它」
-        LambdaUpdateWrapper<Document> wrapper = new LambdaUpdateWrapper<Document>()
-                .eq(Document::getId, id)
-                .set(dto.getParseStatus() != null,
-                        Document::getParseStatus, dto.getParseStatus())
-                .set(dto.getChunkStatus() != null,
-                        Document::getChunkStatus, dto.getChunkStatus())
-                .set(dto.getVectorStatus() != null,
-                        Document::getVectorStatus, dto.getVectorStatus())
-                .set(dto.getPageCount() != null, Document::getPageCount, dto.getPageCount())
-                .set(Document::getUpdatedAt, LocalDateTime.now());
-
-        // errorMessage 特殊：只要不是 null 就写（空字符串用来「清空上次的错误」）
-        if (dto.getErrorMessage() != null) {
-            wrapper.set(Document::getErrorMessage, dto.getErrorMessage());
-        }
-
+        LambdaUpdateWrapper<Document> wrapper = buildStatusUpdateWrapper(id, dto);
         documentMapper.update(null, wrapper);
 
-        // 只打「改了哪些字段」—— 这里没有重新查库，算不出新的聚合状态，
-        // 与其打一个假的 before -> after，不如如实写原状态 + 目标值。
-        // 完整的 before/after 在下面的审计 detail 里。
-        log.warn("管理员修改文档状态 documentId={} fileName={}（原聚合状态 {}）；"
+        log.warn("[method=updateStatus] 管理员修改文档状态 documentId={} fileName={}（原聚合状态 {}）；"
                         + "parse={} chunk={} vector={} pageCount={} error={}",
                 id, doc.getFileName(), before,
                 dto.getParseStatus(), dto.getChunkStatus(), dto.getVectorStatus(),
@@ -357,6 +331,33 @@ public class AdminDocumentServiceImpl implements AdminDocumentService {
 
         auditService.recordSuccess(AuditConstants.ACTION_DOCUMENT_UPDATE,
                 AuditConstants.RESOURCE_DOCUMENT, String.valueOf(id), detail);
+    }
+
+    private void validateStatusUpdate(DocumentStatusUpdateDTO dto) {
+        validateStatus("解析状态", dto.getParseStatus(), ALLOWED_PARSE);
+        validateStatus("分块状态", dto.getChunkStatus(), ALLOWED_CHUNK);
+        validateStatus("向量化状态", dto.getVectorStatus(), ALLOWED_VECTOR);
+
+        if (dto.getParseStatus() == null && dto.getChunkStatus() == null
+                && dto.getVectorStatus() == null && dto.getErrorMessage() == null
+                && dto.getPageCount() == null) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "至少要指定一个要修改的字段");
+        }
+    }
+
+    private LambdaUpdateWrapper<Document> buildStatusUpdateWrapper(Long id, DocumentStatusUpdateDTO dto) {
+        LambdaUpdateWrapper<Document> wrapper = new LambdaUpdateWrapper<Document>()
+                .eq(Document::getId, id)
+                .set(dto.getParseStatus() != null, Document::getParseStatus, dto.getParseStatus())
+                .set(dto.getChunkStatus() != null, Document::getChunkStatus, dto.getChunkStatus())
+                .set(dto.getVectorStatus() != null, Document::getVectorStatus, dto.getVectorStatus())
+                .set(dto.getPageCount() != null, Document::getPageCount, dto.getPageCount())
+                .set(Document::getUpdatedAt, LocalDateTime.now());
+
+        if (dto.getErrorMessage() != null) {
+            wrapper.set(Document::getErrorMessage, dto.getErrorMessage());
+        }
+        return wrapper;
     }
 
     @Override

@@ -75,22 +75,36 @@ public class ConversationRecycleHandler implements RecycleRestoreHandler {
 
     @Override
     public boolean restoreRelated(Long conversationId, String payloadJson) {
+        ConversationRecyclePayload payload = parsePayload(conversationId, payloadJson);
+        if (payload == null) {
+            return false;
+        }
+
+        Map<Long, Long> idMap = restoreMessages(payload.getMessages());
+        restoreSources(conversationId, payload.getSources(), idMap);
+
+        log.info("[method=restoreRelated] 对话关联数据已重建 conversationId={} 消息={} 引用={}",
+                conversationId,
+                payload.getMessages() == null ? 0 : payload.getMessages().size(),
+                payload.getSources() == null ? 0 : payload.getSources().size());
+        return true;
+    }
+
+    private ConversationRecyclePayload parsePayload(Long conversationId, String payloadJson) {
         if (!StringUtils.hasText(payloadJson)) {
-            log.warn("对话回收站记录没有 payload，只能恢复主表 conversationId={}（消息会缺失）", conversationId);
-            return false;
+            log.warn("[method=restoreRelated] 对话回收站记录没有 payload，只能恢复主表 conversationId={}（消息会缺失）", conversationId);
+            return null;
         }
-
-        ConversationRecyclePayload payload;
         try {
-            payload = objectMapper.readValue(payloadJson, ConversationRecyclePayload.class);
+            return objectMapper.readValue(payloadJson, ConversationRecyclePayload.class);
         } catch (JsonProcessingException e) {
-            log.error("解析对话回收站快照失败 conversationId={}，只恢复主表", conversationId, e);
-            return false;
+            log.error("[method=restoreRelated] 解析对话回收站快照失败 conversationId={}，只恢复主表", conversationId, e);
+            return null;
         }
+    }
 
-        // ① 先重建消息，并记下「旧 id → 新 id」的映射
+    private Map<Long, Long> restoreMessages(List<ChatMessage> messages) {
         Map<Long, Long> idMap = new HashMap<>();
-        List<ChatMessage> messages = payload.getMessages();
         if (messages != null) {
             for (ChatMessage message : messages) {
                 Long oldId = message.getId();
@@ -99,31 +113,26 @@ public class ConversationRecycleHandler implements RecycleRestoreHandler {
                 idMap.put(oldId, message.getId());
             }
         }
+        return idMap;
+    }
 
-        // ② 再重建引用，message_id 必须换成新 id
-        List<ChatSource> sources = payload.getSources();
-        if (sources != null) {
-            int skipped = 0;
-            for (ChatSource source : sources) {
-                Long newMessageId = idMap.get(source.getMessageId());
-                if (newMessageId == null) {
-                    // 快照本身不一致（来源指向的消息不在里面）—— 跳过，别插孤儿
-                    skipped++;
-                    continue;
-                }
-                source.setId(null);
-                source.setMessageId(newMessageId);
-                sourceMapper.insert(source);
-            }
-            if (skipped > 0) {
-                log.warn("对话恢复时有 {} 条引用找不到对应消息，已跳过 conversationId={}", skipped, conversationId);
-            }
+    private void restoreSources(Long conversationId, List<ChatSource> sources, Map<Long, Long> idMap) {
+        if (sources == null) {
+            return;
         }
-
-        log.info("对话关联数据已重建 conversationId={} 消息={} 引用={}",
-                conversationId,
-                messages == null ? 0 : messages.size(),
-                sources == null ? 0 : sources.size());
-        return true;
+        int skipped = 0;
+        for (ChatSource source : sources) {
+            Long newMessageId = idMap.get(source.getMessageId());
+            if (newMessageId == null) {
+                skipped++;
+                continue;
+            }
+            source.setId(null);
+            source.setMessageId(newMessageId);
+            sourceMapper.insert(source);
+        }
+        if (skipped > 0) {
+            log.warn("[method=restoreSources] 对话恢复时有 {} 条引用找不到对应消息，已跳过 conversationId={}", skipped, conversationId);
+        }
     }
 }

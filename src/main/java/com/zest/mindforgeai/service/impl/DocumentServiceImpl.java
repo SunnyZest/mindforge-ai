@@ -79,50 +79,17 @@ public class DocumentServiceImpl extends ServiceImpl<DocumentMapper, Document> i
     @Override
     @Transactional(rollbackFor = Exception.class)
     public DocumentVO upload(Long knowledgeBaseId, MultipartFile file, String description) {
-        // ① 校验知识库归属 —— 不校验的话，任何人都能往别人的知识库里塞文档
-        // 会检验是否与当前登录用户userId一致
-        KnowledgeBase kb = knowledgeBaseService.getOwned(knowledgeBaseId);
-        if (Integer.valueOf(1).equals(kb.getIsSystem())) {
-            throw new BizException(ErrorCode.FORBIDDEN, "官方智库由系统维护，普通用户无权上传文档");
-        }
-
-        // ② 校验文件名与类型
+        KnowledgeBase kb = validateKnowledgeBaseForUpload(knowledgeBaseId);
+        String ext = validateDocumentFile(file);
         String originalName = file.getOriginalFilename();
-        if (!StringUtils.hasText(originalName)) {
-            throw new BizException(ErrorCode.PARAM_INVALID, "文件名不能为空");
-        }
-        // 拿到后缀名，文件类型
-        String ext = UploadConstants.extensionOf(originalName);
-        if (!UploadConstants.isAllowed(originalName, UploadConstants.DOCUMENT_EXT)) {
-            // 文件类型错误
-            throw new BizException(ErrorCode.FILE_TYPE_UNSUPPORTED,
-                    "只支持 PDF / DOCX / TXT / Markdown / HTML");
-        }
 
-        // ③ 上传对象存储 + 落 sys_file（内含秒传）
         SysFile sysFile = fileService.upload(file, FileService.BIZ_DOCUMENT);
-
-        // ④ 落 document 记录
-        Document doc = new Document()
-                .setUserId(kb.getUserId())
-                .setKnowledgeBaseId(knowledgeBaseId)
-                .setFileId(sysFile.getId())
-                .setFileName(originalName)
-                .setFileType(ext.toUpperCase())
-                // file_url 存 objectKey（持久值），下载时再生成有有效期的预签名 URL ——
-                // 直接存预签名 URL 会过期，存不了
-                .setFileUrl(sysFile.getObjectKey())
-                .setFileSize(sysFile.getFileSize())
-                .setContentHash(sysFile.getContentHash())
-                .setParseStatus(DocumentStatusUtils.PENDING)
-                .setChunkStatus(DocumentStatusUtils.PENDING)
-                .setVectorStatus(DocumentStatusUtils.PENDING);
+        Document doc = createDocumentEntity(kb, sysFile, originalName, ext);
         save(doc);
 
-        log.info("文档上传成功 documentId={} kbId={} fileName={} size={}",
+        log.info("[method=upload] 文档上传成功 documentId={} kbId={} fileName={} size={}",
                 doc.getId(), knowledgeBaseId, originalName, sysFile.getFileSize());
 
-        // 记录审计日志
         auditService.recordSuccess(AuditConstants.ACTION_DOCUMENT_UPLOAD,
                 AuditConstants.RESOURCE_DOCUMENT, String.valueOf(doc.getId()),
                 Map.of("knowledgeBaseId", knowledgeBaseId,
@@ -130,8 +97,42 @@ public class DocumentServiceImpl extends ServiceImpl<DocumentMapper, Document> i
                        "fileSize", sysFile.getFileSize(),
                        "description", description == null ? "" : description));
 
-        // 转为DocumentVO返回
         return toVO(doc);
+    }
+
+    private KnowledgeBase validateKnowledgeBaseForUpload(Long knowledgeBaseId) {
+        KnowledgeBase kb = knowledgeBaseService.getOwned(knowledgeBaseId);
+        if (Integer.valueOf(1).equals(kb.getIsSystem())) {
+            throw new BizException(ErrorCode.FORBIDDEN, "官方智库由系统维护，普通用户无权上传文档");
+        }
+        return kb;
+    }
+
+    private String validateDocumentFile(MultipartFile file) {
+        String originalName = file != null ? file.getOriginalFilename() : null;
+        if (!StringUtils.hasText(originalName)) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "文件名不能为空");
+        }
+        if (!UploadConstants.isAllowed(originalName, UploadConstants.DOCUMENT_EXT)) {
+            throw new BizException(ErrorCode.FILE_TYPE_UNSUPPORTED,
+                    "只支持 PDF / DOCX / TXT / Markdown / HTML");
+        }
+        return UploadConstants.extensionOf(originalName);
+    }
+
+    private Document createDocumentEntity(KnowledgeBase kb, SysFile sysFile, String originalName, String ext) {
+        return new Document()
+                .setUserId(kb.getUserId())
+                .setKnowledgeBaseId(kb.getId())
+                .setFileId(sysFile.getId())
+                .setFileName(originalName)
+                .setFileType(ext.toUpperCase())
+                .setFileUrl(sysFile.getObjectKey())
+                .setFileSize(sysFile.getFileSize())
+                .setContentHash(sysFile.getContentHash())
+                .setParseStatus(DocumentStatusUtils.PENDING)
+                .setChunkStatus(DocumentStatusUtils.PENDING)
+                .setVectorStatus(DocumentStatusUtils.PENDING);
     }
 
     @Override

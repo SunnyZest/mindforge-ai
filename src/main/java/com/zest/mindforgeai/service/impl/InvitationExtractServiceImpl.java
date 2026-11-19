@@ -147,53 +147,62 @@ public class InvitationExtractServiceImpl implements InvitationExtractService {
         String fileType = byFile ? normalizeFileType(dto.getFileType()) : null;
         String text = byFile ? null : trimToNull(dto.getText());
         validateInput(byFile, fileType, text, dto.getContentBase64());
-
         checkQuota(userId);
 
-        AiServiceClient.InvitationExtractData data = aiServiceClient.extractInvitation(
+        AiServiceClient.InvitationExtractData data = invokeAiExtract(userId, byFile, fileType, text, dto.getContentBase64());
+        String sourceText = resolveAndValidateSourceText(userId, byFile, text, data);
+
+        Stats stats = new Stats();
+        List<ExtractedJobEventVO> events = processExtractedEvents(userId, data.events(), sourceText, stats);
+
+        String warning = buildWarning(byFile, fileType, events, stats, Boolean.TRUE.equals(data.truncated()));
+        log.info("[method=extract] userId={} byFile={} sourceTextLength={} candidateCount={} droppedFields={}",
+                userId, byFile, countChars(sourceText), events.size(), stats.droppedFields);
+
+        return InvitationExtractVO.of(events, countChars(sourceText), warning);
+    }
+
+    private AiServiceClient.InvitationExtractData invokeAiExtract(Long userId, boolean byFile,
+                                                                   String fileType, String text,
+                                                                   String contentBase64) {
+        return aiServiceClient.extractInvitation(
                 new AiServiceClient.InvitationExtractRequest(
                         String.valueOf(userId),
                         text,
                         fileType,
-                        byFile ? dto.getContentBase64() : null));
+                        byFile ? contentBase64 : null));
+    }
 
-        // 文件输入时 Java 手上没有原文（PDF / DOCX / 图片只有 Python 能解析），
-        // 只能用 Python 回传的 sourceText 做证据校验。
+    private String resolveAndValidateSourceText(Long userId, boolean byFile, String text,
+                                                AiServiceClient.InvitationExtractData data) {
         String sourceText = byFile ? data.sourceText() : text;
         if (!StringUtils.hasText(sourceText)) {
-            // 没有原文 = 证据闸失效。与其放行一堆未经校验的字段，不如直接报错 ——
-            // 这是 Python 侧的契约违例，必须显式暴露出来。
-            log.error("邀约抽取没有拿到原文，无法做证据校验 userId={} byFile={}", userId, byFile);
+            log.error("[method=extract] 邀约抽取没有拿到原文，无法做证据校验 userId={} byFile={}", userId, byFile);
             throw new BizException(ErrorCode.AI_SERVICE_ERROR, "识别结果缺少原文，无法校验，请稍后重试");
         }
+        return sourceText;
+    }
 
+    private List<ExtractedJobEventVO> processExtractedEvents(Long userId,
+                                                             List<AiServiceClient.ExtractedEvent> rawEvents,
+                                                             String sourceText,
+                                                             Stats stats) {
         String normalizedSource = normalizeForMatch(sourceText);
         List<Job> jobs = loadJobs(userId);
-
         List<ExtractedJobEventVO> events = new ArrayList<>();
-        Stats stats = new Stats();
-        List<AiServiceClient.ExtractedEvent> rawEvents =
-                data.events() == null ? List.of() : data.events();
+        List<AiServiceClient.ExtractedEvent> candidates = rawEvents == null ? List.of() : rawEvents;
 
-        for (AiServiceClient.ExtractedEvent raw : rawEvents) {
+        for (AiServiceClient.ExtractedEvent raw : candidates) {
             if (events.size() >= MAX_EVENTS) {
-                log.warn("邀约抽取返回超过 {} 条，已截断 userId={}", MAX_EVENTS, userId);
+                log.warn("[method=extract] 邀约抽取返回超过限制已截断 userId={} maxEvents={}", userId, MAX_EVENTS);
                 stats.truncatedEvents = true;
                 break;
             }
-            if (raw == null) {
-                continue;
+            if (raw != null) {
+                events.add(toVO(raw, normalizedSource, jobs, stats));
             }
-            events.add(toVO(raw, normalizedSource, jobs, stats));
         }
-
-        String warning = buildWarning(byFile, fileType, events, stats,
-                Boolean.TRUE.equals(data.truncated()));
-
-        log.info("邀约抽取完成 userId={} byFile={} 原文={}字 候选={}条 丢弃字段={}处",
-                userId, byFile, countChars(sourceText), events.size(), stats.droppedFields);
-
-        return InvitationExtractVO.of(events, countChars(sourceText), warning);
+        return events;
     }
 
     // ---------- 单条转换 ----------

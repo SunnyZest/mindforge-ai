@@ -117,7 +117,30 @@ public class AdminAiModelServiceImpl implements AdminAiModelService {
     @Transactional(rollbackFor = Exception.class)
     public AiModelVO update(Long id, AiModelUpdateDTO dto) {
         SysAiModel existing = requireExists(id);
+        boolean apiKeyChanged = StringUtils.hasText(dto.getApiKey());
 
+        handleDefaultSceneSwitch(id, existing, dto);
+
+        LambdaUpdateWrapper<SysAiModel> wrapper = buildUpdateWrapper(id, dto, apiKeyChanged);
+        aiModelMapper.update(null, wrapper);
+
+        SysAiModel updated = aiModelMapper.selectById(id);
+        log.info("[method=update] 修改 AI 模型配置 id={} scene={} model={} 改了Key={} keyHint={}",
+                id, updated.getScene(), updated.getModelName(), apiKeyChanged, updated.getApiKeyHint());
+
+        recordUpdateAudit(id, existing, updated, apiKeyChanged);
+        return AiModelVO.of(updated);
+    }
+
+    private void handleDefaultSceneSwitch(Long id, SysAiModel existing, AiModelUpdateDTO dto) {
+        boolean makeDefault = dto.getIsDefault() != null && Boolean.TRUE.equals(dto.getIsDefault());
+        if (makeDefault) {
+            String targetScene = dto.getScene() != null ? dto.getScene() : existing.getScene();
+            clearOtherDefaults(targetScene, id);
+        }
+    }
+
+    private LambdaUpdateWrapper<SysAiModel> buildUpdateWrapper(Long id, AiModelUpdateDTO dto, boolean apiKeyChanged) {
         LambdaUpdateWrapper<SysAiModel> wrapper = new LambdaUpdateWrapper<SysAiModel>()
                 .eq(SysAiModel::getId, id)
                 .set(dto.getName() != null, SysAiModel::getName, dto.getName())
@@ -127,49 +150,28 @@ public class AdminAiModelServiceImpl implements AdminAiModelService {
                 .set(dto.getBaseUrl() != null, SysAiModel::getBaseUrl, dto.getBaseUrl())
                 .set(dto.getTemperature() != null, SysAiModel::getTemperature, dto.getTemperature())
                 .set(dto.getMaxTokens() != null, SysAiModel::getMaxTokens, dto.getMaxTokens())
-                .set(dto.getTimeoutSeconds() != null,
-                        SysAiModel::getTimeoutSeconds, dto.getTimeoutSeconds())
+                .set(dto.getTimeoutSeconds() != null, SysAiModel::getTimeoutSeconds, dto.getTimeoutSeconds())
                 .set(dto.getStatus() != null, SysAiModel::getStatus, dto.getStatus())
                 .set(dto.getDescription() != null, SysAiModel::getDescription, dto.getDescription());
 
-        // isDefault 是布尔语义，用 Boolean 判空 —— 传 false 要能把它取消掉，
-        // 所以不能只判 null（false 也要写进 SQL）
         if (dto.getIsDefault() != null) {
             wrapper.set(SysAiModel::getIsDefault,
                     Boolean.TRUE.equals(dto.getIsDefault()) ? DEFAULT_FLAG : NOT_DEFAULT);
         }
 
-        // apiKey 为空 = 保持原 Key 不变（不是清空）
-        boolean apiKeyChanged = StringUtils.hasText(dto.getApiKey());
         if (apiKeyChanged) {
             wrapper.set(SysAiModel::getApiKeyCipher, aesCipher.encrypt(dto.getApiKey().trim()))
                     .set(SysAiModel::getApiKeyHint, AesCipher.hintOf(dto.getApiKey()));
         }
+        return wrapper;
+    }
 
-        // ★ 先清后设（理由同 create）。
-        //   注意用的是「更新后的 scene」而不是入参 —— 这次可能同时改了用途，
-        //   所以要先算出来再清。
-        boolean makeDefault = dto.getIsDefault() != null && Boolean.TRUE.equals(dto.getIsDefault());
-        if (makeDefault) {
-            String targetScene = dto.getScene() != null ? dto.getScene() : existing.getScene();
-            clearOtherDefaults(targetScene, id);
-        }
-
-        aiModelMapper.update(null, wrapper);
-
-        SysAiModel updated = aiModelMapper.selectById(id);
-
-        log.info("修改 AI 模型配置 id={} scene={} model={} 改了Key={} keyHint={}",
-                id, updated.getScene(), updated.getModelName(),
-                apiKeyChanged, updated.getApiKeyHint());
-
+    private void recordUpdateAudit(Long id, SysAiModel existing, SysAiModel updated, boolean apiKeyChanged) {
         Map<String, Object> detail = auditDetail(updated, apiKeyChanged);
         detail.put("beforeScene", existing.getScene());
         detail.put("beforeModelName", existing.getModelName());
         auditService.recordSuccess(AuditConstants.ACTION_AI_CONFIG_UPDATE,
                 AuditConstants.RESOURCE_AI_CONFIG, String.valueOf(id), detail);
-
-        return AiModelVO.of(updated);
     }
 
     @Override

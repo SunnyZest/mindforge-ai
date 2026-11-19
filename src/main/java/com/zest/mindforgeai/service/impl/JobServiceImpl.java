@@ -207,34 +207,38 @@ public class JobServiceImpl extends ServiceImpl<JobMapper, Job> implements JobSe
     public JobVO update(Long id, JobUpdateDTO dto) {
         Job job = requireOwned(id);
 
-        // ★ JD 正文变了，之前的解析结果就失效了。
-        //   所以把 parse_status 打回 PENDING、并清掉 structured_json。
-        //   为什么清而不是留着：structured_json 是【派生数据】，
-        //   源文本一变它就是错的。留着的话，只要有人忘了看 parse_status
-        //   就会读到一份描述着旧 JD 的结构化数据 —— 这比丢掉它危险得多。
-        //   清掉之后有个清晰的不变式：structured_json 非空 ⟺ parse_status = SUCCESS。
         boolean contentChanged = dto.getJobDescription() != null
                 && !dto.getJobDescription().equals(job.getRawContent());
 
-        // ⚠️ 用 LambdaUpdateWrapper 而不是 updateById：
-        //    updateById 默认忽略 null 字段，传 null 等于「不修改」，
-        //    没法把 structured_json 清成 NULL。
+        LambdaUpdateWrapper<Job> wrapper = buildJobUpdateWrapper(id, dto, contentChanged);
+        update(wrapper);
+
+        log.info("[method=update] 修改职位 JD id={} 正文变更={}", id, contentChanged);
+
+        Map<String, Object> detail = new LinkedHashMap<>();
+        detail.put("beforeTitle", job.getTitle());
+        detail.put("afterTitle", dto.getTitle());
+        detail.put("contentChanged", contentChanged);
+        auditService.recordSuccess(AuditConstants.ACTION_JOB_UPDATE,
+                AuditConstants.RESOURCE_JOB, String.valueOf(id), detail);
+
+        return JobVO.of(getById(id));
+    }
+
+    private LambdaUpdateWrapper<Job> buildJobUpdateWrapper(Long id, JobUpdateDTO dto, boolean contentChanged) {
         LambdaUpdateWrapper<Job> wrapper = new LambdaUpdateWrapper<Job>()
                 .eq(Job::getId, id)
                 .set(dto.getTitle() != null, Job::getTitle, dto.getTitle())
                 .set(dto.getCompanyName() != null, Job::getCompanyName, dto.getCompanyName())
                 .set(dto.getLocation() != null, Job::getLocation, dto.getLocation())
                 .set(dto.getSourceUrl() != null, Job::getSourceUrl, dto.getSourceUrl())
-                .set(dto.getExperienceRequired() != null,
-                        Job::getExperienceRequired, dto.getExperienceRequired())
-                .set(dto.getEducationRequired() != null,
-                        Job::getEducationRequired, dto.getEducationRequired())
+                .set(dto.getExperienceRequired() != null, Job::getExperienceRequired, dto.getExperienceRequired())
+                .set(dto.getEducationRequired() != null, Job::getEducationRequired, dto.getEducationRequired())
                 .set(dto.getJobDescription() != null, Job::getRawContent, dto.getJobDescription())
                 .set(dto.getStatus() != null, Job::getStatus, dto.getStatus())
                 .set(StringUtils.hasText(dto.getApplicationStage()), Job::getApplicationStage, dto.getApplicationStage())
                 .set(dto.getSalaryOffer() != null, Job::getSalaryOffer, dto.getSalaryOffer())
                 .set(dto.getNextActionAt() != null, Job::getNextActionAt, dto.getNextActionAt())
-                // nextActionAt 有值时上面那行已经写了值，这里的清空只在它为空时才生效（同 updateCrm 的优先级）
                 .set(dto.getNextActionAt() == null && Boolean.TRUE.equals(dto.getClearNextActionAt()),
                         Job::getNextActionAt, null)
                 .set(dto.getCrmNotes() != null, Job::getCrmNotes, dto.getCrmNotes())
@@ -249,19 +253,7 @@ public class JobServiceImpl extends ServiceImpl<JobMapper, Job> implements JobSe
             wrapper.set(Job::getParseStatus, PENDING)
                     .set(Job::getStructuredJson, null);
         }
-
-        update(wrapper);
-
-        log.info("修改职位 JD id={} 正文变更={}", id, contentChanged);
-
-        Map<String, Object> detail = new LinkedHashMap<>();
-        detail.put("beforeTitle", job.getTitle());
-        detail.put("afterTitle", dto.getTitle());
-        detail.put("contentChanged", contentChanged);
-        auditService.recordSuccess(AuditConstants.ACTION_JOB_UPDATE,
-                AuditConstants.RESOURCE_JOB, String.valueOf(id), detail);
-
-        return JobVO.of(getById(id));
+        return wrapper;
     }
 
     @Override
@@ -269,34 +261,27 @@ public class JobServiceImpl extends ServiceImpl<JobMapper, Job> implements JobSe
     public void delete(Long id) {
         Job job = requireOwned(id);
 
-        // ★ 必须在物理删之前登记回收站：put 会让 JobRecycleHandler 采集
-        //   job_skill / resume_job_analysis 的快照。删完再调就只能采到空集合，
-        //   恢复出来会是个「没有技能要求、没有匹配分析」的空职位。
         recycleBinService.put(RecycleResourceType.JOB, id,
                 SecurityUtils.getUserId(), job.getTitle());
 
         removeById(id);
+        cleanAssociatedJobResources(id, job.getTitle());
 
-        // 技能和匹配分析【物理删】—— 这两张表都没有 deleted 列。
-        // 本项目所有表都没有外键，所以必须手动清，而且要和删除写在同一个事务里
-        // （清一半会留下孤儿数据）。匹配分析引用着 jobId，职位没了它就没意义了。
+        auditService.recordSuccess(AuditConstants.ACTION_JOB_DELETE,
+                AuditConstants.RESOURCE_JOB, String.valueOf(id),
+                Map.of("title", job.getTitle()));
+    }
+
+    private void cleanAssociatedJobResources(Long id, String title) {
         int skills = jobSkillMapper.delete(new LambdaQueryWrapper<JobSkill>()
                 .eq(JobSkill::getJobId, id));
         int analyses = resumeJobAnalysisMapper.delete(new LambdaQueryWrapper<ResumeJobAnalysis>()
                 .eq(ResumeJobAnalysis::getJobId, id));
-
-        // 面试日程【逻辑删】—— job_event 有 deleted 列，走 MP 的通用删除即可。
-        // 不物理删的理由：日程是用户自己排的面试安排，误删职位时还能捞回来。
-        // 留下的行引用着已删职位，但所有查询都会带 deleted=0 过滤，日历里看不到它们
-        // （与 document_chunk 的孤儿数据是同一套已知约定）。
         int events = jobEventMapper.delete(new LambdaQueryWrapper<JobEvent>()
                 .eq(JobEvent::getJobId, id));
 
-        log.info("删除职位 JD id={} title={}（连带清掉 {} 项技能要求、{} 条匹配分析、{} 条面试日程）",
-                id, job.getTitle(), skills, analyses, events);
-        auditService.recordSuccess(AuditConstants.ACTION_JOB_DELETE,
-                AuditConstants.RESOURCE_JOB, String.valueOf(id),
-                Map.of("title", job.getTitle()));
+        log.info("[method=delete] 删除职位关联资源 id={} title={}（清掉 {} 技能要求、{} 匹配分析、{} 日程）",
+                id, title, skills, analyses, events);
     }
 
     @Override
@@ -489,19 +474,31 @@ public class JobServiceImpl extends ServiceImpl<JobMapper, Job> implements JobSe
                 .filter(java.util.Objects::nonNull)
                 .collect(Collectors.toSet());
 
-        // 1. 批量加载关联简历名称
-        Map<Long, String> resumeNameMap = new HashMap<>();
+        Map<Long, String> resumeNameMap = loadResumeNameMap(resumeIds);
+        Map<Long, Double> matchScoreMap = loadMatchScoreMap(userId, jobIds);
+
+        Map<Long, Integer> interviewCountMap = new HashMap<>();
+        Map<Long, Double> bestScoreMap = new HashMap<>();
+        loadInterviewStatMaps(userId, jobIds, interviewCountMap, bestScoreMap);
+
+        return bucketIntoKanbanColumns(allJobs, resumeNameMap, matchScoreMap, interviewCountMap, bestScoreMap);
+    }
+
+    private Map<Long, String> loadResumeNameMap(Set<Long> resumeIds) {
+        Map<Long, String> map = new HashMap<>();
         if (!resumeIds.isEmpty()) {
             List<Resume> resumes = resumeMapper.selectList(new LambdaQueryWrapper<Resume>()
                     .select(Resume::getId, Resume::getName)
                     .in(Resume::getId, resumeIds));
             for (Resume r : resumes) {
-                resumeNameMap.put(r.getId(), r.getName());
+                map.put(r.getId(), r.getName());
             }
         }
+        return map;
+    }
 
-        // 2. 批量加载最高简历匹配得分
-        Map<Long, Double> matchScoreMap = new HashMap<>();
+    private Map<Long, Double> loadMatchScoreMap(Long userId, List<Long> jobIds) {
+        Map<Long, Double> map = new HashMap<>();
         List<ResumeJobAnalysis> analyses = resumeJobAnalysisMapper.selectList(new LambdaQueryWrapper<ResumeJobAnalysis>()
                 .select(ResumeJobAnalysis::getJobId, ResumeJobAnalysis::getOverallScore)
                 .eq(ResumeJobAnalysis::getUserId, userId)
@@ -509,40 +506,49 @@ public class JobServiceImpl extends ServiceImpl<JobMapper, Job> implements JobSe
                 .isNotNull(ResumeJobAnalysis::getOverallScore)
                 .orderByDesc(ResumeJobAnalysis::getOverallScore));
         for (ResumeJobAnalysis a : analyses) {
-            matchScoreMap.putIfAbsent(a.getJobId(), a.getOverallScore() == null ? null : a.getOverallScore().doubleValue());
+            map.putIfAbsent(a.getJobId(), a.getOverallScore() == null ? null : a.getOverallScore().doubleValue());
         }
+        return map;
+    }
 
-        // 3. 批量加载模拟面试场次与最高面试得分
-        Map<Long, Integer> interviewCountMap = new HashMap<>();
-        Map<Long, Double> bestScoreMap = new HashMap<>();
+    private void loadInterviewStatMaps(Long userId, List<Long> jobIds,
+                                      Map<Long, Integer> countMap, Map<Long, Double> bestScoreMap) {
         List<Interview> interviews = interviewMapper.selectList(new LambdaQueryWrapper<Interview>()
                 .select(Interview::getId, Interview::getJobId)
                 .eq(Interview::getUserId, userId)
                 .in(Interview::getJobId, jobIds));
-        if (!interviews.isEmpty()) {
-            Map<Long, Long> interviewToJobMap = new HashMap<>();
-            List<Long> interviewIds = new ArrayList<>();
-            for (Interview iv : interviews) {
-                if (iv.getJobId() == null) continue;
-                interviewCountMap.merge(iv.getJobId(), 1, Integer::sum);
-                interviewToJobMap.put(iv.getId(), iv.getJobId());
-                interviewIds.add(iv.getId());
-            }
-            if (!interviewIds.isEmpty()) {
-                List<InterviewReport> reports = interviewReportMapper.selectList(new LambdaQueryWrapper<InterviewReport>()
-                        .select(InterviewReport::getInterviewId, InterviewReport::getOverallScore)
-                        .in(InterviewReport::getInterviewId, interviewIds));
-                for (InterviewReport rep : reports) {
-                    if (rep.getOverallScore() == null) continue;
-                    Long jId = interviewToJobMap.get(rep.getInterviewId());
-                    if (jId != null) {
-                        bestScoreMap.merge(jId, rep.getOverallScore().doubleValue(), Math::max);
-                    }
+        if (interviews.isEmpty()) {
+            return;
+        }
+
+        Map<Long, Long> interviewToJobMap = new HashMap<>();
+        List<Long> interviewIds = new ArrayList<>();
+        for (Interview iv : interviews) {
+            if (iv.getJobId() == null) continue;
+            countMap.merge(iv.getJobId(), 1, Integer::sum);
+            interviewToJobMap.put(iv.getId(), iv.getJobId());
+            interviewIds.add(iv.getId());
+        }
+
+        if (!interviewIds.isEmpty()) {
+            List<InterviewReport> reports = interviewReportMapper.selectList(new LambdaQueryWrapper<InterviewReport>()
+                    .select(InterviewReport::getInterviewId, InterviewReport::getOverallScore)
+                    .in(InterviewReport::getInterviewId, interviewIds));
+            for (InterviewReport rep : reports) {
+                if (rep.getOverallScore() == null) continue;
+                Long jId = interviewToJobMap.get(rep.getInterviewId());
+                if (jId != null) {
+                    bestScoreMap.merge(jId, rep.getOverallScore().doubleValue(), Math::max);
                 }
             }
         }
+    }
 
-        // 4. 按阶段分桶
+    private List<JobKanbanColumnVO> bucketIntoKanbanColumns(List<Job> allJobs,
+                                                           Map<Long, String> resumeNameMap,
+                                                           Map<Long, Double> matchScoreMap,
+                                                           Map<Long, Integer> countMap,
+                                                           Map<Long, Double> bestScoreMap) {
         Map<String, List<JobKanbanCardVO>> columnCards = new HashMap<>();
         for (String st : KANBAN_STAGES) {
             columnCards.put(st, new ArrayList<>());
@@ -553,7 +559,7 @@ public class JobServiceImpl extends ServiceImpl<JobMapper, Job> implements JobSe
             if (!KANBAN_STAGES.contains(stage)) {
                 stage = "WISHLIST";
             }
-            JobKanbanCardVO card = toCardVO(job, resumeNameMap, matchScoreMap, interviewCountMap, bestScoreMap);
+            JobKanbanCardVO card = toCardVO(job, resumeNameMap, matchScoreMap, countMap, bestScoreMap);
             columnCards.get(stage).add(card);
         }
 
@@ -623,10 +629,17 @@ public class JobServiceImpl extends ServiceImpl<JobMapper, Job> implements JobSe
     public JobKanbanCardVO updateCrm(Long id, JobCrmUpdateDTO dto) {
         Job job = requireOwned(id);
 
-        // ⚠️ 必须用 LambdaUpdateWrapper，不能 updateById：
-        //    本方法有两个字段的「合法取值」就是 NULL —— 解除简历绑定（linkedResumeId 传空串）、
-        //    清空待办提醒（clearNextActionAt = true）。updateById 默认忽略 null 字段，
-        //    用它会静默丢掉这两次修改，前端看起来「点了没反应」。
+        LambdaUpdateWrapper<Job> wrapper = buildCrmUpdateWrapper(id, job, dto);
+        update(wrapper);
+
+        auditService.recordSuccess("JOB_CRM_UPDATE",
+                AuditConstants.RESOURCE_JOB, String.valueOf(id),
+                Map.of("stage", job.getApplicationStage() == null ? "" : job.getApplicationStage()));
+
+        return getCardVO(job);
+    }
+
+    private LambdaUpdateWrapper<Job> buildCrmUpdateWrapper(Long id, Job job, JobCrmUpdateDTO dto) {
         LambdaUpdateWrapper<Job> wrapper = new LambdaUpdateWrapper<Job>().eq(Job::getId, id);
 
         if (StringUtils.hasText(dto.getApplicationStage())) {
@@ -634,32 +647,15 @@ public class JobServiceImpl extends ServiceImpl<JobMapper, Job> implements JobSe
             wrapper.set(Job::getApplicationStage, job.getApplicationStage());
         }
         if (dto.getLinkedResumeId() != null) {
-            if (StringUtils.hasText(dto.getLinkedResumeId())) {
-                try {
-                    long rid = Long.parseLong(dto.getLinkedResumeId().trim());
-                    Resume resume = resumeMapper.selectById(rid);
-                    if (resume == null || !resume.getUserId().equals(SecurityUtils.getUserId())) {
-                        // ⚠️ 必须是 40409 而不是 40001：越权一律抛「不存在」，否则
-                        //    等于告诉调用方「这个 id 存在、只是不归你」。
-                        throw new BizException(ErrorCode.RESUME_NOT_FOUND,
-                                "所选简历不存在或不属于当前用户");
-                    }
-                    job.setLinkedResumeId(rid);
-                } catch (NumberFormatException e) {
-                    throw new BizException(ErrorCode.PARAM_INVALID, "非法的简历 ID");
-                }
-            } else {
-                job.setLinkedResumeId(null);
-            }
-            wrapper.set(Job::getLinkedResumeId, job.getLinkedResumeId());
+            Long rid = resolveLinkedResumeId(dto.getLinkedResumeId());
+            job.setLinkedResumeId(rid);
+            wrapper.set(Job::getLinkedResumeId, rid);
         }
         if (dto.getSalaryOffer() != null) {
             job.setSalaryOffer(dto.getSalaryOffer().trim());
             wrapper.set(Job::getSalaryOffer, job.getSalaryOffer());
         }
-        // ★ 优先级：nextActionAt 有值就写值，clearNextActionAt 只在它为空时生效。
-        //   两个都传时让时间赢 —— 前端因此可以「总是带上 clearNextActionAt」，
-        //   而不会把用户刚选好的时间覆盖掉。
+        // ★ 优先级：nextActionAt 有值就写值，clearNextActionAt 只在它为空时生效
         if (dto.getNextActionAt() != null) {
             job.setNextActionAt(dto.getNextActionAt());
             wrapper.set(Job::getNextActionAt, job.getNextActionAt());
@@ -672,13 +668,23 @@ public class JobServiceImpl extends ServiceImpl<JobMapper, Job> implements JobSe
             wrapper.set(Job::getCrmNotes, job.getCrmNotes());
         }
         wrapper.set(Job::getUpdatedAt, LocalDateTime.now());
-        update(wrapper);
+        return wrapper;
+    }
 
-        auditService.recordSuccess("JOB_CRM_UPDATE",
-                AuditConstants.RESOURCE_JOB, String.valueOf(id),
-                Map.of("stage", job.getApplicationStage() == null ? "" : job.getApplicationStage()));
-
-        return getCardVO(job);
+    private Long resolveLinkedResumeId(String linkedResumeIdStr) {
+        if (!StringUtils.hasText(linkedResumeIdStr)) {
+            return null;
+        }
+        try {
+            long rid = Long.parseLong(linkedResumeIdStr.trim());
+            Resume resume = resumeMapper.selectById(rid);
+            if (resume == null || !resume.getUserId().equals(SecurityUtils.getUserId())) {
+                throw new BizException(ErrorCode.RESUME_NOT_FOUND, "所选简历不存在或不属于当前用户");
+            }
+            return rid;
+        } catch (NumberFormatException e) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "非法的简历 ID");
+        }
     }
 
     private JobKanbanCardVO getCardVO(Job job) {

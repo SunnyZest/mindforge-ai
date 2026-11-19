@@ -90,53 +90,54 @@ public class SecondaryConfirmServiceImpl implements SecondaryConfirmService {
         Long userId = loginUser.getUserId();
 
         String confirmToken = request.getHeader(HEADER_CONFIRM_TOKEN);
-        String confirmPassword = request.getHeader(HEADER_CONFIRM_PASSWORD);
-
-        // 1. 优先校验 X-Confirm-Token（单次消费模式）
         if (StringUtils.hasText(confirmToken)) {
-            String key = PREFIX_TOKEN + confirmToken.trim();
-            String storedUserId;
-            try {
-                storedUserId = redis.opsForValue().get(key);
-            } catch (Exception e) {
-                log.error("读取二次确认 Token 失败 userId={}", userId, e);
-                throw new BizException(ErrorCode.SYSTEM_ERROR, "二次确认服务不可用");
-            }
-
-            if (!StringUtils.hasText(storedUserId) || !storedUserId.equals(String.valueOf(userId))) {
-                throw new BizException(ErrorCode.CONFIRM_FAILED, "二次确认凭证无效或已过期");
-            }
-
-            // 单次使用，立即核销
-            try {
-                redis.delete(key);
-            } catch (Exception e) {
-                // ⚠️ 只打 userId，绝不打 token 本身 —— 它是 5 分钟内有效的高危操作凭据，
-                //    落进日志等于给能读日志的人留了一把可重放的钥匙。
-                log.warn("核销二次确认 Token 失败 userId={}", userId, e);
-            }
-            log.info("二次确认 Token 校验通过并已核销 userId={}", userId);
+            consumeConfirmToken(userId, confirmToken.trim());
             return;
         }
 
-        // 2. 备选方案：直接在 Header 中携带 X-Confirm-Password
+        String confirmPassword = request.getHeader(HEADER_CONFIRM_PASSWORD);
         if (StringUtils.hasText(confirmPassword)) {
-            User user = userMapper.selectById(userId);
-            if (user == null || user.getDeleted() != null && user.getDeleted() == 1) {
-                throw new BizException(ErrorCode.USER_NOT_FOUND);
-            }
-            if (!passwordEncoder.matches(confirmPassword.trim(), user.getPasswordHash())) {
-                auditService.recordFailure("SECONDARY_CONFIRM_HEADER", "AUTH", String.valueOf(userId),
-                        Map.of("reason", "X-Confirm-Password 错误"));
-                throw new BizException(ErrorCode.CONFIRM_FAILED, "二次确认密码不正确");
-            }
-            log.info("二次确认密码校验通过 userId={}", userId);
+            verifyConfirmPassword(userId, confirmPassword.trim());
             return;
         }
 
-        // 3. 两个头均未提供，触发拦截
-        log.warn("高危操作缺少二次确认凭据 userId={} uri={}", userId, request.getRequestURI());
+        log.warn("[method=validateAndConsume] 高危操作缺少二次确认凭据 userId={} uri={}", userId, request.getRequestURI());
         throw new BizException(ErrorCode.CONFIRM_REQUIRED,
                 "该操作属于高危操作，请在请求头提供 X-Confirm-Token 或 X-Confirm-Password 进行二次确认");
+    }
+
+    private void consumeConfirmToken(Long userId, String token) {
+        String key = PREFIX_TOKEN + token;
+        String storedUserId;
+        try {
+            storedUserId = redis.opsForValue().get(key);
+        } catch (Exception e) {
+            log.error("[method=consumeConfirmToken] 读取二次确认 Token 失败 userId={}", userId, e);
+            throw new BizException(ErrorCode.SYSTEM_ERROR, "二次确认服务不可用");
+        }
+
+        if (!StringUtils.hasText(storedUserId) || !storedUserId.equals(String.valueOf(userId))) {
+            throw new BizException(ErrorCode.CONFIRM_FAILED, "二次确认凭证无效或已过期");
+        }
+
+        try {
+            redis.delete(key);
+        } catch (Exception e) {
+            log.warn("[method=consumeConfirmToken] 核销二次确认 Token 失败 userId={}", userId, e);
+        }
+        log.info("[method=consumeConfirmToken] 二次确认 Token 校验通过并已核销 userId={}", userId);
+    }
+
+    private void verifyConfirmPassword(Long userId, String rawPassword) {
+        User user = userMapper.selectById(userId);
+        if (user == null || (user.getDeleted() != null && user.getDeleted() == 1)) {
+            throw new BizException(ErrorCode.USER_NOT_FOUND);
+        }
+        if (!passwordEncoder.matches(rawPassword, user.getPasswordHash())) {
+            auditService.recordFailure("SECONDARY_CONFIRM_HEADER", "AUTH", String.valueOf(userId),
+                    Map.of("reason", "X-Confirm-Password 错误"));
+            throw new BizException(ErrorCode.CONFIRM_FAILED, "二次确认密码不正确");
+        }
+        log.info("[method=verifyConfirmPassword] 二次确认密码校验通过 userId={}", userId);
     }
 }

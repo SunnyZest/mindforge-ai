@@ -98,50 +98,54 @@ public class AdminUserServiceImpl extends ServiceImpl<UserMapper, User> implemen
         long safePage = Math.max(1, page);
         long safeSize = Math.min(Math.max(1, pageSize), MAX_PAGE_SIZE);
 
-        // 按角色筛选：先查出该角色下的 userId 再作为 IN 条件。
-        // 不直接把 roleCode 拼进 SQL —— 那样会有注入风险。
-        List<Long> userIdsOfRole = null;
-        if (StringUtils.hasText(roleCode)) {
-            // 先查role信息
-            SysRole role = roleMapper.selectOne(new LambdaQueryWrapper<SysRole>()
-                    .eq(SysRole::getCode, roleCode));
-            if (role == null) {
-                return PageResultVO.empty(safePage, safeSize);
-            }
-            // 拿到role，通过role.getId拿到所有的user列表,再拿userId查role对应的user
-            userIdsOfRole = userRoleMapper.selectList(new LambdaQueryWrapper<SysUserRole>()
-                            .eq(SysUserRole::getRoleId, role.getId()))
-                    .stream()
-                    .map(SysUserRole::getUserId)
-                    .toList();
-            if (userIdsOfRole.isEmpty()) {
-                return PageResultVO.empty(safePage, safeSize);
-            }
+        List<Long> userIdsOfRole = findUserIdsByRoleCode(roleCode);
+        if (StringUtils.hasText(roleCode) && (userIdsOfRole == null || userIdsOfRole.isEmpty())) {
+            return PageResultVO.empty(safePage, safeSize);
         }
 
+        LambdaQueryWrapper<User> wrapper = buildUserPageWrapper(keyword, status, userIdsOfRole, sortBy, sortOrder);
+        Page<User> result = page(new Page<>(safePage, safeSize), wrapper);
+
+        Map<Long, List<String>> roleMap = mapRoleCodesByUserIds(
+                result.getRecords().stream().map(User::getId).toList());
+
+        List<UserSummaryVO> records = result.getRecords().stream()
+                .map(user -> UserSummaryVO.of(user, roleMap.getOrDefault(user.getId(), List.of())))
+                .toList();
+
+        return PageResultVO.of(result, records);
+    }
+
+    private List<Long> findUserIdsByRoleCode(String roleCode) {
+        if (!StringUtils.hasText(roleCode)) {
+            return null;
+        }
+        SysRole role = roleMapper.selectOne(new LambdaQueryWrapper<SysRole>()
+                .eq(SysRole::getCode, roleCode));
+        if (role == null) {
+            return List.of();
+        }
+        return userRoleMapper.selectList(new LambdaQueryWrapper<SysUserRole>()
+                        .eq(SysUserRole::getRoleId, role.getId()))
+                .stream()
+                .map(SysUserRole::getUserId)
+                .toList();
+    }
+
+    private LambdaQueryWrapper<User> buildUserPageWrapper(String keyword, Integer status,
+                                                          List<Long> userIdsOfRole,
+                                                          String sortBy, String sortOrder) {
         String safeKeyword = SortSupport.escapeLike(keyword);
         LambdaQueryWrapper<User> wrapper = new LambdaQueryWrapper<User>()
                 .eq(status != null, User::getStatus, status)
                 .in(userIdsOfRole != null, User::getId, userIdsOfRole)
-                // 关键词：用户名 / 昵称 / 邮箱 任一匹配
                 .and(StringUtils.hasText(safeKeyword), w -> w
                         .like(User::getUsername, safeKeyword).or()
                         .like(User::getNickname, safeKeyword).or()
                         .like(User::getEmail, safeKeyword));
 
         SortSupport.applyTo(wrapper, sortBy, sortOrder, SORTABLE, User::getId, false);
-
-        Page<User> result = page(new Page<>(safePage, safeSize), wrapper);
-
-        // 一次性查出整页用户的角色，避免逐行查询造成 N+1
-        Map<Long, List<String>> roleMap = mapRoleCodesByUserIds(
-                result.getRecords().stream().map(User::getId).toList());
-
-        List<UserSummaryVO> records = result.getRecords().stream()
-                .map(u -> UserSummaryVO.of(u, roleMap.getOrDefault(u.getId(), List.of())))
-                .toList();
-
-        return PageResultVO.of(result, records);
+        return wrapper;
     }
 
     @Override
@@ -261,47 +265,20 @@ public class AdminUserServiceImpl extends ServiceImpl<UserMapper, User> implemen
     /** 批量场景用的重载：{@code user} 已由调用方批量查出，不再查库（见 {@link #updateStatus(User, Integer)}） */
     private void assignRoles(User user, List<Long> roleIds) {
         Long userId = user.getId();
+        List<Long> targetRoleIds = extractDistinctRoleIds(roleIds);
 
-        List<Long> targetRoleIds = roleIds == null ? List.of()
-                : roleIds.stream().filter(Objects::nonNull).distinct().toList();
-
-        // 校验角色都存在（没有外键，否则会插入孤儿数据）
-        if (!targetRoleIds.isEmpty()) {
-            long found = roleMapper.selectCount(new LambdaQueryWrapper<SysRole>()
-                    .in(SysRole::getId, targetRoleIds));
-            if (found != targetRoleIds.size()) {
-                throw new BizException(ErrorCode.RESOURCE_NOT_FOUND, "存在无效的角色 id");
-            }
-        }
-
-        // ★ 垂直越权防护，两个方向都要卡：
-        //   ① 不能改层级 ≥ 自己的用户（否则能去动比自己高的账号）
-        //   ② 不能分配层级 ≥ 自己的角色（否则能给自己或别人提权）
-        //      —— 这一条尤其关键：没有它，ADMIN 只要能调这个接口，
-        //         就能把 SUPER_ADMIN 角色分给自己或同伙，实现提权。
+        // 校验角色存在性与操作权限
         roleHierarchyService.requireUserOperable(userId);
-        for (Long roleId : targetRoleIds) {
-            roleHierarchyService.requireRoleOperable(roleId);
-        }
+        validateRoleOperability(targetRoleIds);
 
-        // 拿到角色对应的code：“User”、"admin"
+        // 拿到变更前的角色代码
         List<String> before = userService.listRoleCodes(userId);
-
-        // ⚠️ 没有外键级联：必须手动「先清后插」，且与下面两步同在一个事务里
-        userRoleMapper.delete(new LambdaQueryWrapper<SysUserRole>()
-                .eq(SysUserRole::getUserId, userId));
-        for (Long roleId : targetRoleIds) {
-            // 分配角色
-            userRoleMapper.insert(new SysUserRole()
-                    .setUserId(userId)
-                    .setRoleId(roleId));
-        }
-
-        // 分配后的角色
+        replaceUserRoles(userId, targetRoleIds);
         List<String> after = userService.listRoleCodes(userId);
-        log.info("分配角色 userId={} {} -> {}", userId, before, after);
 
-        // 审计：记录新旧角色对比（这是审计最有价值的部分）
+        log.info("[method=assignRoles] 分配角色 userId={} {} -> {}", userId, before, after);
+
+        // 审计：记录新旧角色对比
         auditService.recordSuccess(AuditConstants.ACTION_USER_ASSIGN_ROLE,
                 AuditConstants.RESOURCE_USER, String.valueOf(userId),
                 Map.of("username", user.getUsername(), "before", before, "after", after));
@@ -310,55 +287,17 @@ public class AdminUserServiceImpl extends ServiceImpl<UserMapper, User> implemen
     @Override
     @Transactional(rollbackFor = Exception.class)
     public UserInfoVO createUser(AdminUserCreateDTO dto) {
-        List<Long> targetRoleIds = dto.getRoleIds() == null ? List.of()
-                : dto.getRoleIds().stream().filter(Objects::nonNull).distinct().toList();
+        List<Long> targetRoleIds = extractDistinctRoleIds(dto.getRoleIds());
+        validateRoleOperability(targetRoleIds);
 
-        // ① 角色校验放在建账号【之前】。
-        //    放在后面的话，角色非法时会先插一个用户再抛异常 ——
-        //    事务虽然会回滚，但日志和报错会指向「用户已存在」之类的误导方向。
-        if (!targetRoleIds.isEmpty()) {
-            long found = roleMapper.selectCount(new LambdaQueryWrapper<SysRole>()
-                    .in(SysRole::getId, targetRoleIds));
-            if (found != targetRoleIds.size()) {
-                throw new BizException(ErrorCode.RESOURCE_NOT_FOUND, "存在无效的角色 id");
-            }
-
-            // ★ 垂直越权防护：不能建出层级 ≥ 自己的角色。
-            //   没有这一条，ADMIN 只要拿到 admin:user:create，
-            //   就能直接建一个 SUPER_ADMIN 账号登录上去 —— 比改自己的角色还直接。
-            for (Long roleId : targetRoleIds) {
-                roleHierarchyService.requireRoleOperable(roleId);
-            }
-        }
-
-        // ② 账号本身复用 UserService 的落库逻辑：唯一性检查（含已逻辑删除的）、BCrypt 加密、
-        //    默认角色绑定都在那里。用户名 / 邮箱「一经使用即永久占用」的规则
-        //    只该有一处实现，在这里重写一遍迟早会和那边走样。
-        //    ⚠️ 用 createByAdmin 而不是 register —— 管理员代建没有验证码可验。
         User user = userService.createByAdmin(dto.getUsername(), dto.getEmail(), dto.getPassword());
-
-        // ③ 昵称：管理员指定时覆盖 register 的默认值（默认与用户名相同）
-        if (StringUtils.hasText(dto.getNickname())) {
-            updateById(new User()
-                    .setId(user.getId())
-                    .setNickname(dto.getNickname())
-                    .setUpdatedAt(LocalDateTime.now()));
-            user.setNickname(dto.getNickname());
-        }
-
-        // ④ 角色：管理员显式指定时覆盖默认的 USER
+        applyNicknameOverride(user, dto.getNickname());
         if (!targetRoleIds.isEmpty()) {
-            userRoleMapper.delete(new LambdaQueryWrapper<SysUserRole>()
-                    .eq(SysUserRole::getUserId, user.getId()));
-            for (Long roleId : targetRoleIds) {
-                userRoleMapper.insert(new SysUserRole()
-                        .setUserId(user.getId())
-                        .setRoleId(roleId));
-            }
+            replaceUserRoles(user.getId(), targetRoleIds);
         }
 
         List<String> roles = userService.listRoleCodes(user.getId());
-        log.info("管理员创建用户 userId={} username={} roles={}",
+        log.info("[method=createUser] 管理员创建用户 userId={} username={} roles={}",
                 user.getId(), user.getUsername(), roles);
 
         auditService.recordSuccess(AuditConstants.ACTION_USER_CREATE,
@@ -366,6 +305,47 @@ public class AdminUserServiceImpl extends ServiceImpl<UserMapper, User> implemen
                 Map.of("username", user.getUsername(), "roles", roles));
 
         return UserInfoVO.of(user, roles, userService.listPermissionCodes(user.getId()));
+    }
+
+    private List<Long> extractDistinctRoleIds(List<Long> roleIds) {
+        if (roleIds == null || roleIds.isEmpty()) {
+            return List.of();
+        }
+        return roleIds.stream().filter(Objects::nonNull).distinct().toList();
+    }
+
+    private void validateRoleOperability(List<Long> targetRoleIds) {
+        if (targetRoleIds.isEmpty()) {
+            return;
+        }
+        long found = roleMapper.selectCount(new LambdaQueryWrapper<SysRole>()
+                .in(SysRole::getId, targetRoleIds));
+        if (found != targetRoleIds.size()) {
+            throw new BizException(ErrorCode.RESOURCE_NOT_FOUND, "存在无效的角色 id");
+        }
+        for (Long roleId : targetRoleIds) {
+            roleHierarchyService.requireRoleOperable(roleId);
+        }
+    }
+
+    private void applyNicknameOverride(User user, String nickname) {
+        if (StringUtils.hasText(nickname)) {
+            updateById(new User()
+                    .setId(user.getId())
+                    .setNickname(nickname)
+                    .setUpdatedAt(LocalDateTime.now()));
+            user.setNickname(nickname);
+        }
+    }
+
+    private void replaceUserRoles(Long userId, List<Long> targetRoleIds) {
+        userRoleMapper.delete(new LambdaQueryWrapper<SysUserRole>()
+                .eq(SysUserRole::getUserId, userId));
+        for (Long roleId : targetRoleIds) {
+            userRoleMapper.insert(new SysUserRole()
+                    .setUserId(userId)
+                    .setRoleId(roleId));
+        }
     }
 
     @Override

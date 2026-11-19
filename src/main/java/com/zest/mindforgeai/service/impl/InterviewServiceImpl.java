@@ -151,8 +151,35 @@ public class InterviewServiceImpl extends ServiceImpl<InterviewMapper, Interview
         String difficulty = enumOrDefault(dto.getDifficulty(), DIFFICULTIES, "MEDIUM");
         int planned = clampQuestionCount(dto.getQuestionCount());
 
-        // 关联的简历 / 岗位【在这里】就校验归属，不留到出题时 ——
-        // 失败要早：让用户在点「创建」时就知道选错了，而不是等了几十秒出题才发现。
+        LinkedEntityInfo linked = resolveLinkedEntities(dto);
+        String title = resolveInterviewTitle(dto.getTitle(), linked.jobTitle(), linked.resumeName());
+
+        Interview interview = new Interview()
+                .setUserId(SecurityUtils.getUserId())
+                .setResumeId(linked.resumeId())
+                .setJobId(linked.jobId())
+                .setTitle(title)
+                .setInterviewType(interviewType)
+                .setDifficulty(difficulty)
+                .setStatus(CREATED)
+                .setQuestionCount(planned);
+        save(interview);
+
+        log.info("[method=create] 创建面试 interviewId={} type={} 题数={} 关联简历={} 关联岗位={}",
+                interview.getId(), interviewType, planned, linked.resumeId(), linked.jobId());
+
+        auditService.recordSuccess(AuditConstants.ACTION_INTERVIEW_CREATE,
+                AuditConstants.RESOURCE_INTERVIEW, String.valueOf(interview.getId()),
+                Map.of("interviewType", interviewType,
+                       "difficulty", difficulty,
+                       "questionCount", planned));
+
+        return toVO(interview, 0, 0, null);
+    }
+
+    private record LinkedEntityInfo(Long resumeId, String resumeName, Long jobId, String jobTitle) {}
+
+    private LinkedEntityInfo resolveLinkedEntities(InterviewCreateDTO dto) {
         Long resumeId = null;
         String resumeName = null;
         if (StringUtils.hasText(dto.getResumeId())) {
@@ -167,38 +194,17 @@ public class InterviewServiceImpl extends ServiceImpl<InterviewMapper, Interview
             jobId = parseId(job.getId(), "职位 id");
             jobTitle = job.getTitle();
         }
+        return new LinkedEntityInfo(resumeId, resumeName, jobId, jobTitle);
+    }
 
-        String title = StringUtils.hasText(dto.getTitle())
-                ? dto.getTitle().trim()
+    private String resolveInterviewTitle(String customTitle, String jobTitle, String resumeName) {
+        String title = StringUtils.hasText(customTitle)
+                ? customTitle.trim()
                 : defaultTitle(jobTitle, resumeName);
         if (title.length() > MAX_TITLE_LEN) {
             title = title.substring(0, MAX_TITLE_LEN);
         }
-
-        Interview interview = new Interview()
-                .setUserId(SecurityUtils.getUserId())
-                .setResumeId(resumeId)
-                .setJobId(jobId)
-                .setTitle(title)
-                .setInterviewType(interviewType)
-                .setDifficulty(difficulty)
-                .setStatus(CREATED)
-                // 先记「打算出几道」，出题成功后按实际题数覆盖（正常情况下相同）。
-                // 所以这个字段的语义始终是「这场面试有几道题」，不是「出题了没」——
-                // 后者要看题目表里有没有行。
-                .setQuestionCount(planned);
-        save(interview);
-
-        log.info("创建面试 interviewId={} type={} 题数={} 关联简历={} 关联岗位={}",
-                interview.getId(), interviewType, planned, resumeId, jobId);
-
-        auditService.recordSuccess(AuditConstants.ACTION_INTERVIEW_CREATE,
-                AuditConstants.RESOURCE_INTERVIEW, String.valueOf(interview.getId()),
-                Map.of("interviewType", interviewType,
-                       "difficulty", difficulty,
-                       "questionCount", planned));
-
-        return toVO(interview, 0, 0, null);
+        return title;
     }
 
     @Override
@@ -243,94 +249,115 @@ public class InterviewServiceImpl extends ServiceImpl<InterviewMapper, Interview
             throw new BizException(ErrorCode.STATUS_CONFLICT, "正在生成题目中，请勿重复提交");
         }
         try {
-            if (FINISHED.equals(interview.getStatus())) {
-                throw new BizException(ErrorCode.STATUS_CONFLICT, "面试已结束，不能再重新出题");
-            }
-            if (IN_PROGRESS.equals(interview.getStatus())) {
-                // 已经答了一半再换一套题，用户答过的就全对不上了
-                throw new BizException(ErrorCode.STATUS_CONFLICT, "面试已开始作答，不能再重新出题");
-            }
+            validateInterviewStateForGenerate(interview);
 
-            String resumeText = null;
-            if (interview.getResumeId() != null) {
-                try {
-                    ResumeDetailVO resume = resumeService.getDetail(interview.getResumeId());
-                    resumeText = resume.getRawContent();
-                    // 简历没解析就没内容可问 —— 让用户先去解析，
-                    // 而不是拿一份空简历让模型瞎出题（出来的题会完全跑偏）。
-                    if (!StringUtils.hasText(resumeText)) {
-                        throw new BizException(ErrorCode.PARAM_INVALID,
-                                "关联的简历还没有解析过，请先解析再出题");
-                    }
-                } catch (BizException e) {
-                    if (e.getCode() == ErrorCode.RESUME_NOT_FOUND.getCode()) {
-                        log.warn("面试 {} 关联的简历 {} 已删除，软回退为按岗位/通用题库出题",
-                                id, interview.getResumeId());
-                        resumeText = null;
-                    } else {
-                        throw e;
-                    }
-                }
-            }
+            String resumeText = resolveResumeTextForGenerate(id, interview.getResumeId());
+            JobContext jobContext = resolveJobContextForGenerate(id, interview.getJobId(), interview.getTitle(), resumeText);
 
-            String jobText = null;
-            String jobTitle = null;
-            if (interview.getJobId() != null) {
-                try {
-                    JobDetailVO job = jobService.getDetail(interview.getJobId());
-                    jobText = job.getRawContent();
-                    jobTitle = job.getTitle();
-                    // JD 没解析只是少一点针对性，不拦 —— 出题主要靠简历。
-                } catch (BizException e) {
-                    if (e.getCode() == ErrorCode.JOB_NOT_FOUND.getCode()) {
-                        log.warn("面试 {} 关联的职位 {} 已删除，软回退为不针对具体岗位出题",
-                                id, interview.getJobId());
-                    } else {
-                        throw e;
-                    }
-                }
-            }
-
-            if (!StringUtils.hasText(resumeText) && !StringUtils.hasText(jobText)) {
-                jobText = StringUtils.hasText(interview.getTitle())
-                        ? interview.getTitle()
-                        : "通用技术岗位";
-            }
-
-            String systemKbIds = knowledgeBaseService.resolveDualTrackKbIds(null);
-            InterviewGenerateData data = aiServiceClient.generateQuestions(new InterviewGenerateRequest(
-                    String.valueOf(interview.getUserId()),
-                    String.valueOf(id),
-                    interview.getInterviewType(),
-                    interview.getDifficulty(),
-                    clampQuestionCount(interview.getQuestionCount()),
-                    resumeText,
-                    jobText,
-                    systemKbIds));
-
-            List<InterviewGenerateData.Question> questions =
-                    data.questions() == null ? List.of() : data.questions();
-
-            // Python 侧正常不会返回空（它自己会兜底），真返回了说明模型抽风。
-            // 不报错的话会留下一个「0 道题但状态正常」的面试 —— 用户点开始就卡在那里，
-            // 而且看不出是出题失败了。
-            if (questions.isEmpty()) {
-                throw new BizException(ErrorCode.AI_SERVICE_ERROR, "AI 没有生成任何题目，请重试");
-            }
-
-            int saved = persistQuestions(id, questions);
-
-            log.info("面试出题 interviewId={} 实际 {} 道（计划 {} 道）岗位={}",
-                    id, saved, interview.getQuestionCount(), jobTitle);
-
-            auditService.recordSuccess(AuditConstants.ACTION_INTERVIEW_GENERATE,
-                    AuditConstants.RESOURCE_INTERVIEW, String.valueOf(id),
-                    Map.of("questionCount", saved));
+            List<InterviewGenerateData.Question> questions = invokeAiQuestionGeneration(interview, resumeText, jobContext.text());
+            saveGeneratedQuestions(id, interview, jobContext.title(), questions);
 
             return getDetail(id);
         } finally {
             inFlightIds.remove(id);
         }
+    }
+
+    private void validateInterviewStateForGenerate(Interview interview) {
+        if (FINISHED.equals(interview.getStatus())) {
+            throw new BizException(ErrorCode.STATUS_CONFLICT, "面试已结束，不能再重新出题");
+        }
+        if (IN_PROGRESS.equals(interview.getStatus())) {
+            // 已经答了一半再换一套题，用户答过的就全对不上了
+            throw new BizException(ErrorCode.STATUS_CONFLICT, "面试已开始作答，不能再重新出题");
+        }
+    }
+
+    private String resolveResumeTextForGenerate(Long interviewId, Long resumeId) {
+        if (resumeId == null) {
+            return null;
+        }
+        try {
+            ResumeDetailVO resume = resumeService.getDetail(resumeId);
+            String resumeText = resume.getRawContent();
+            // 简历没解析就没内容可问 —— 让用户先去解析，
+            // 而不是拿一份空简历让模型瞎出题（出来的题会完全跑偏）。
+            if (!StringUtils.hasText(resumeText)) {
+                throw new BizException(ErrorCode.PARAM_INVALID, "关联的简历还没有解析过，请先解析再出题");
+            }
+            return resumeText;
+        } catch (BizException e) {
+            if (e.getCode() == ErrorCode.RESUME_NOT_FOUND.getCode()) {
+                log.warn("[method=generate] 面试 {} 关联的简历 {} 已删除，软回退为按岗位/通用题库出题",
+                        interviewId, resumeId);
+                return null;
+            }
+            throw e;
+        }
+    }
+
+    private record JobContext(String text, String title) {}
+
+    private JobContext resolveJobContextForGenerate(Long interviewId, Long jobId,
+                                                    String interviewTitle, String resumeText) {
+        String jobText = null;
+        String jobTitle = null;
+        if (jobId != null) {
+            try {
+                JobDetailVO job = jobService.getDetail(jobId);
+                jobText = job.getRawContent();
+                jobTitle = job.getTitle();
+                // JD 没解析只是少一点针对性，不拦 —— 出题主要靠简历。
+            } catch (BizException e) {
+                if (e.getCode() == ErrorCode.JOB_NOT_FOUND.getCode()) {
+                    log.warn("[method=generate] 面试 {} 关联的职位 {} 已删除，软回退为不针对具体岗位出题",
+                            interviewId, jobId);
+                } else {
+                    throw e;
+                }
+            }
+        }
+        if (!StringUtils.hasText(resumeText) && !StringUtils.hasText(jobText)) {
+            jobText = StringUtils.hasText(interviewTitle) ? interviewTitle : "通用技术岗位";
+        }
+        return new JobContext(jobText, jobTitle);
+    }
+
+    private List<InterviewGenerateData.Question> invokeAiQuestionGeneration(Interview interview,
+                                                                             String resumeText,
+                                                                             String jobText) {
+        String systemKbIds = knowledgeBaseService.resolveDualTrackKbIds(null);
+        InterviewGenerateData data = aiServiceClient.generateQuestions(new InterviewGenerateRequest(
+                String.valueOf(interview.getUserId()),
+                String.valueOf(interview.getId()),
+                interview.getInterviewType(),
+                interview.getDifficulty(),
+                clampQuestionCount(interview.getQuestionCount()),
+                resumeText,
+                jobText,
+                systemKbIds));
+
+        List<InterviewGenerateData.Question> questions =
+                data.questions() == null ? List.of() : data.questions();
+
+        // Python 侧正常不会返回空（它自己会兜底），真返回了说明模型抽风。
+        // 不报错的话会留下一个「0 道题但状态正常」的面试 —— 用户点开始就卡在那里，
+        // 而且看不出是出题失败了。
+        if (questions.isEmpty()) {
+            throw new BizException(ErrorCode.AI_SERVICE_ERROR, "AI 没有生成任何题目，请重试");
+        }
+        return questions;
+    }
+
+    private void saveGeneratedQuestions(Long interviewId, Interview interview,
+                                        String jobTitle,
+                                        List<InterviewGenerateData.Question> questions) {
+        int saved = persistQuestions(interviewId, questions);
+        log.info("[method=generate] 面试出题 interviewId={} 实际 {} 道（计划 {} 道）岗位={}",
+                interviewId, saved, interview.getQuestionCount(), jobTitle);
+        auditService.recordSuccess(AuditConstants.ACTION_INTERVIEW_GENERATE,
+                AuditConstants.RESOURCE_INTERVIEW, String.valueOf(interviewId),
+                Map.of("questionCount", saved));
     }
 
     @Override
@@ -367,48 +394,62 @@ public class InterviewServiceImpl extends ServiceImpl<InterviewMapper, Interview
     @Override
     public InterviewAnswerResultVO answer(Long id, InterviewAnswerDTO dto) {
         Interview interview = requireOwned(id);
+        validateInterviewStateForAnswer(interview);
 
+        InterviewQuestion question = requireInterviewQuestion(id, dto.getQuestionId());
+        String answer = dto.getAnswer() == null ? "" : dto.getAnswer();
+
+        InterviewAnalyzeData data = invokeAiAnswerAnalysis(id, interview, question, answer);
+        saveAnswer(question.getId(), answer, data);
+
+        return buildAnswerResultVO(id, interview.getUserId(), question, answer, data);
+    }
+
+    private void validateInterviewStateForAnswer(Interview interview) {
         if (FINISHED.equals(interview.getStatus())) {
             throw new BizException(ErrorCode.STATUS_CONFLICT, "面试已结束，不能再作答");
         }
         if (CREATED.equals(interview.getStatus())) {
             throw new BizException(ErrorCode.STATUS_CONFLICT, "面试还没有开始，请先开始面试");
         }
+    }
 
+    private InterviewQuestion requireInterviewQuestion(Long interviewId, String questionIdStr) {
         InterviewQuestion question = questionMapper.selectById(
-                parseId(dto.getQuestionId(), "题目 id"));
-        // 不存在、或者存在但不属于这场面试，都按「题目不存在」报 ——
-        // 同 requireOwned 的理由：不泄漏「这个 id 存在」这个事实。
-        if (question == null || !question.getInterviewId().equals(id)) {
+                parseId(questionIdStr, "题目 id"));
+        if (question == null || !question.getInterviewId().equals(interviewId)) {
             throw new BizException(ErrorCode.INTERVIEW_QUESTION_NOT_FOUND);
         }
+        return question;
+    }
 
-        // 空回答是允许的（跳过一题），给空串而不是 null ——
-        // Python 侧对 None 和 "" 的处理是一样的，但传空串语义更明确。
-        String answer = dto.getAnswer() == null ? "" : dto.getAnswer();
-
-        InterviewAnalyzeData data = aiServiceClient.analyzeAnswer(new InterviewAnalyzeRequest(
+    private InterviewAnalyzeData invokeAiAnswerAnalysis(Long interviewId, Interview interview,
+                                                        InterviewQuestion question, String answer) {
+        return aiServiceClient.analyzeAnswer(new InterviewAnalyzeRequest(
                 String.valueOf(interview.getUserId()),
-                String.valueOf(id),
+                String.valueOf(interviewId),
                 question.getQuestion(),
                 answer,
                 parseStringList(question.getExpectedPoints()),
                 interview.getInterviewType()));
+    }
 
-        saveAnswer(question.getId(), answer, data);
-
-        List<InterviewQuestion> all = listQuestions(id);
+    private InterviewAnswerResultVO buildAnswerResultVO(Long interviewId, Long userId,
+                                                        InterviewQuestion question,
+                                                        String answer,
+                                                        InterviewAnalyzeData data) {
+        List<InterviewQuestion> all = listQuestions(interviewId);
         InterviewQuestion next = all.stream()
                 .filter(q -> q.getAnsweredAt() == null)
-                .findFirst()            // listQuestions 已按题号升序，所以拿到的是题号最小的未答题
+                .findFirst()
                 .orElse(null);
         int answered = (int) all.stream().filter(q -> q.getAnsweredAt() != null).count();
 
-        log.info("面试作答 interviewId={} 题号={} 得分={} 进度={}/{}",
-                id, question.getQuestionNo(), data.score(), answered, all.size());
+        log.info("[method=answer] 面试作答 interviewId={} 题号={} 得分={} 进度={}/{}",
+                interviewId, question.getQuestionNo(), data.score(), answered, all.size());
 
         auditService.recordSuccess(AuditConstants.ACTION_INTERVIEW_ANSWER,
-                AuditConstants.RESOURCE_INTERVIEW, String.valueOf(id),
+                AuditConstants.RESOURCE_INTERVIEW, String.valueOf(interviewId),
                 Map.of("questionNo", question.getQuestionNo(),
                        "score", data.score() == null ? 0 : data.score(),
                        "answerLength", answer.length()));
@@ -432,36 +473,9 @@ public class InterviewServiceImpl extends ServiceImpl<InterviewMapper, Interview
             throw new BizException(ErrorCode.STATUS_CONFLICT, "正在生成面试报告中，请勿重复提交");
         }
         try {
-            List<InterviewQuestion> questions = listQuestions(id);
-            if (questions.isEmpty()) {
-                throw new BizException(ErrorCode.STATUS_CONFLICT, "这场面试还没有题目");
-            }
-            // 一道都没答就没有素材可复盘。让模型凭空写一份「报告」，
-            // 写出来的只能是套话，而用户会以为那是针对自己的评价 —— 比没有报告更糟。
-            if (questions.stream().noneMatch(q -> q.getAnsweredAt() != null)) {
-                throw new BizException(ErrorCode.STATUS_CONFLICT, "还没有作答任何题目，无法生成报告");
-            }
-
-            // ★ 未作答的题也带上（answer / score 为 null）——
-            //   报告里要能说出「有 2 题没答」，只给答过的题模型是看不到这个事实的。
-            List<InterviewReportRequest.ReportItem> items = questions.stream()
-                    .map(q -> new InterviewReportRequest.ReportItem(
-                            q.getQuestionNo(),
-                            q.getQuestion(),
-                            q.getUserAnswer(),
-                            q.getScore() == null ? null : q.getScore().doubleValue(),
-                            parseJsonNode(q.getAiAnalysis())))
-                    .toList();
-
-            String jobTitle = null;
-            if (interview.getJobId() != null) {
-                try {
-                    jobTitle = jobService.getDetail(interview.getJobId()).getTitle();
-                } catch (BizException e) {
-                    log.warn("面试 {} 结束时关联职位 {} 已不可用（{}），软回退按通用岗位生成报告",
-                            id, interview.getJobId(), e.getMessage());
-                }
-            }
+            List<InterviewQuestion> questions = validateInterviewQuestionsForFinish(id);
+            List<InterviewReportRequest.ReportItem> items = buildReportItems(questions);
+            String jobTitle = resolveJobTitleForFinish(id, interview.getJobId());
 
             InterviewReportData data = aiServiceClient.buildReport(new InterviewReportRequest(
                     String.valueOf(interview.getUserId()),
@@ -472,7 +486,7 @@ public class InterviewServiceImpl extends ServiceImpl<InterviewMapper, Interview
 
             persistReport(id, data);
 
-            log.info("面试报告 interviewId={} 综合={} 技术={} 沟通={} 问题解决={}",
+            log.info("[method=finish] 面试报告 interviewId={} 综合={} 技术={} 沟通={} 问题解决={}",
                     id, data.overallScore(), data.technicalScore(),
                     data.communicationScore(), data.problemSolvingScore());
 
@@ -484,6 +498,41 @@ public class InterviewServiceImpl extends ServiceImpl<InterviewMapper, Interview
             return getReport(id);
         } finally {
             inFlightIds.remove(id);
+        }
+    }
+
+    private List<InterviewQuestion> validateInterviewQuestionsForFinish(Long interviewId) {
+        List<InterviewQuestion> questions = listQuestions(interviewId);
+        if (questions.isEmpty()) {
+            throw new BizException(ErrorCode.STATUS_CONFLICT, "这场面试还没有题目");
+        }
+        if (questions.stream().noneMatch(q -> q.getAnsweredAt() != null)) {
+            throw new BizException(ErrorCode.STATUS_CONFLICT, "还没有作答任何题目，无法生成报告");
+        }
+        return questions;
+    }
+
+    private List<InterviewReportRequest.ReportItem> buildReportItems(List<InterviewQuestion> questions) {
+        return questions.stream()
+                .map(q -> new InterviewReportRequest.ReportItem(
+                        q.getQuestionNo(),
+                        q.getQuestion(),
+                        q.getUserAnswer(),
+                        q.getScore() == null ? null : q.getScore().doubleValue(),
+                        parseJsonNode(q.getAiAnalysis())))
+                .toList();
+    }
+
+    private String resolveJobTitleForFinish(Long interviewId, Long jobId) {
+        if (jobId == null) {
+            return null;
+        }
+        try {
+            return jobService.getDetail(jobId).getTitle();
+        } catch (BizException e) {
+            log.warn("[method=finish] 面试 {} 结束时关联职位 {} 已不可用（{}），软回退按通用岗位生成报告",
+                    interviewId, jobId, e.getMessage());
+            return null;
         }
     }
 
@@ -549,29 +598,29 @@ public class InterviewServiceImpl extends ServiceImpl<InterviewMapper, Interview
         }
 
         List<Long> interviewIds = finished.stream().map(Interview::getId).toList();
-        // ⚠️ 必须把 id 也 select 出来：只查 score 一列时，若某行 score 为 null
-        //    （已作答但 AI 还没评分），MyBatis 会因为「全 null 行」直接返回 null 元素
-        //    （returnInstanceForEmptyRow 默认 false），下面的 q.getScore() 就 NPE。
-        //    带上主键 id（永不为 null），MyBatis 就一定会创建对象。
         List<InterviewQuestion> answered = questionMapper.selectList(
                 new LambdaQueryWrapper<InterviewQuestion>()
                         .select(InterviewQuestion::getId, InterviewQuestion::getScore)
                         .in(InterviewQuestion::getInterviewId, interviewIds)
                         .isNotNull(InterviewQuestion::getAnsweredAt));
 
+        aggregateMistakeScores(answered, vo);
+        return vo;
+    }
+
+    private void aggregateMistakeScores(List<InterviewQuestion> answered, InterviewMistakeStatsVO vo) {
         long total = answered.size();
         long weak = 0L;
         long mastered = 0L;
         BigDecimal sum = BigDecimal.ZERO;
 
-        for (InterviewQuestion q : answered) {
-            // 防御：万一 select 的还是全 null 行（MyBatis 会给 null 元素），别让统计整段炸掉
-            if (q == null) {
+        for (InterviewQuestion question : answered) {
+            if (question == null) {
                 continue;
             }
-            BigDecimal s = q.getScore() == null ? BigDecimal.ZERO : q.getScore();
-            sum = sum.add(s);
-            if (s.compareTo(MASTERY_THRESHOLD) < 0) {
+            BigDecimal score = question.getScore() == null ? BigDecimal.ZERO : question.getScore();
+            sum = sum.add(score);
+            if (score.compareTo(MASTERY_THRESHOLD) < 0) {
                 weak++;
             } else {
                 mastered++;
@@ -583,7 +632,6 @@ public class InterviewServiceImpl extends ServiceImpl<InterviewMapper, Interview
         vo.setMasteredCount(mastered);
         vo.setAverageScore(total == 0 ? null
                 : sum.divide(BigDecimal.valueOf(total), 1, RoundingMode.HALF_UP).doubleValue());
-        return vo;
     }
 
     @Override

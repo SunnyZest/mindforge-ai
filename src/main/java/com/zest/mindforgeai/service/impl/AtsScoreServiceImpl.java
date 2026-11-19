@@ -84,11 +84,26 @@ public class AtsScoreServiceImpl implements AtsScoreService {
 
     @Override
     public AtsScoreVO score(Long resumeId, Long jobId) {
-        // ① 校验两边归属（不是自己的 → 404，不区分「不存在」和「不是你的」）
         ResumeDetailVO resume = resumeService.getDetail(resumeId);
-        JobDetailVO job = jobService.getDetail(jobId);
+        jobService.getDetail(jobId);
 
-        // ② JD 的技能项是打分的输入 —— 它由 JD 解析产生
+        List<JobSkill> jobSkills = requireJobSkills(jobId);
+        String resumeText = resume.getRawContent() == null ? "" : resume.getRawContent();
+        Map<String, String> resumeSkillIndex = buildResumeSkillIndex(resumeId);
+
+        MatchResult result = evaluateKeywords(jobSkills, resumeText, resumeSkillIndex);
+        if (result.totalWeight == 0) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "这个职位没有可用的技能关键词，无法跑分");
+        }
+
+        AtsScoreVO vo = assembleScoreVO(resumeId, jobId, result);
+        log.info("[method=score] ATS 跑分 resumeId={} jobId={} 得分={} 命中 {}/{}（必须项 {}/{}）",
+                resumeId, jobId, vo.getScore(), vo.getMatchedKeywords(),
+                vo.getTotalKeywords(), vo.getRequiredMatched(), vo.getRequiredTotal());
+        return vo;
+    }
+
+    private List<JobSkill> requireJobSkills(Long jobId) {
         List<JobSkill> jobSkills = jobSkillMapper.selectList(
                 new LambdaQueryWrapper<JobSkill>().eq(JobSkill::getJobId, jobId));
         if (jobSkills.isEmpty()) {
@@ -96,21 +111,23 @@ public class AtsScoreServiceImpl implements AtsScoreService {
                     "这个职位还没有解析出技能项，请先解析 JD 再跑分"
                             + "（若已解析但仍为空，说明该 JD 里没有可识别的技术关键词）");
         }
+        return jobSkills;
+    }
 
-        // ③ 简历侧的两个证据源：结构化技能表（准）+ 原文（全）
+    private Map<String, String> buildResumeSkillIndex(Long resumeId) {
         List<ResumeSkill> resumeSkills = resumeSkillMapper.selectList(
                 new LambdaQueryWrapper<ResumeSkill>().eq(ResumeSkill::getResumeId, resumeId));
-        String resumeText = resume.getRawContent() == null ? "" : resume.getRawContent();
-
-        // 规范化后的技能名 → 熟练度，用于结构化命中判定
-        Map<String, String> resumeSkillIndex = new HashMap<>();
+        Map<String, String> index = new HashMap<>();
         for (ResumeSkill skill : resumeSkills) {
             if (StringUtils.hasText(skill.getSkillName())) {
-                resumeSkillIndex.putIfAbsent(canonical(skill.getSkillName()), skill.getProficiency());
+                index.putIfAbsent(canonical(skill.getSkillName()), skill.getProficiency());
             }
         }
+        return index;
+    }
 
-        // ④ 逐词判定
+    private MatchResult evaluateKeywords(List<JobSkill> jobSkills, String resumeText,
+                                         Map<String, String> resumeSkillIndex) {
         List<AtsScoreVO.KeywordVO> keywords = new ArrayList<>(jobSkills.size());
         double totalWeight = 0;
         double hitWeight = 0;
@@ -152,16 +169,14 @@ public class AtsScoreServiceImpl implements AtsScoreService {
             vo.setOccurrences(occurrences);
             keywords.add(vo);
         }
+        return new MatchResult(keywords, totalWeight, hitWeight, requiredTotal, requiredMatched);
+    }
 
-        if (totalWeight == 0) {
-            throw new BizException(ErrorCode.PARAM_INVALID, "这个职位没有可用的技能关键词，无法跑分");
-        }
+    private AtsScoreVO assembleScoreVO(Long resumeId, Long jobId, MatchResult result) {
+        double score = Math.round(result.hitWeight / result.totalWeight * 1000.0) / 10.0;
+        int matched = (int) result.keywords.stream().filter(k -> Boolean.TRUE.equals(k.getHit())).count();
 
-        // ⑤ 加权覆盖率（必须项 2 倍权重）
-        double score = Math.round(hitWeight / totalWeight * 1000.0) / 10.0;
-        int matched = (int) keywords.stream().filter(k -> Boolean.TRUE.equals(k.getHit())).count();
-
-        List<AtsScoreVO.KeywordVO> missingRequired = keywords.stream()
+        List<AtsScoreVO.KeywordVO> missingRequired = result.keywords.stream()
                 .filter(k -> Boolean.TRUE.equals(k.getRequired()) && !Boolean.TRUE.equals(k.getHit()))
                 .toList();
 
@@ -170,21 +185,25 @@ public class AtsScoreServiceImpl implements AtsScoreService {
         vo.setJobId(String.valueOf(jobId));
         vo.setScore(score);
         vo.setLevel(levelOf(score));
-        vo.setTotalKeywords(keywords.size());
+        vo.setTotalKeywords(result.keywords.size());
         vo.setMatchedKeywords(matched);
-        vo.setRequiredTotal(requiredTotal);
-        vo.setRequiredMatched(requiredMatched);
-        vo.setKeywords(keywords);
+        vo.setRequiredTotal(result.requiredTotal);
+        vo.setRequiredMatched(result.requiredMatched);
+        vo.setKeywords(result.keywords);
         vo.setMissingRequired(missingRequired);
-        vo.setSummary(buildSummary(keywords.size(), matched, requiredTotal, requiredMatched, score));
-        vo.setAdvice(buildAdvice(missingRequired, keywords));
+        vo.setSummary(buildSummary(result.keywords.size(), matched, result.requiredTotal, result.requiredMatched, score));
+        vo.setAdvice(buildAdvice(missingRequired, result.keywords));
         vo.setDisclaimer(DISCLAIMER);
-
-        log.info("ATS 跑分 resumeId={} jobId={} 得分={} 命中 {}/{}（必须项 {}/{}）",
-                resumeId, jobId, score, matched, keywords.size(), requiredMatched, requiredTotal);
-
         return vo;
     }
+
+    private record MatchResult(
+            List<AtsScoreVO.KeywordVO> keywords,
+            double totalWeight,
+            double hitWeight,
+            int requiredTotal,
+            int requiredMatched
+    ) {}
 
     /* ---------- 内部工具 ---------- */
 

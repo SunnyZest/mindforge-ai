@@ -2,6 +2,7 @@ package com.zest.mindforgeai.pojo.dto;
 
 import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 import lombok.Data;
 
@@ -23,8 +24,9 @@ public class ChangePasswordDTO {
     @Size(max = 64, message = "原密码长度不能超过 64 个字符")
     private String oldPassword;
 
-    @Schema(description = "新密码")
+    @Schema(description = "新密码（6-64 位，不能含空格）")
     @NotBlank(message = "新密码不能为空")
     @Size(min = 6, max = 64, message = "新密码长度需在 6-64 之间")
+    @Pattern(regexp = "^\\S+$", message = "新密码不能包含空格")
     private String newPassword;
 }

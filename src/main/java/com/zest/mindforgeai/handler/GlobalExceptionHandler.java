@@ -8,6 +8,8 @@ import com.zest.mindforgeai.service.AuditService;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.extern.slf4j.Slf4j;
+import jakarta.validation.ConstraintViolation;
+import jakarta.validation.ConstraintViolationException;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -16,6 +18,7 @@ import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.authentication.DisabledException;
 import org.springframework.util.StringUtils;
+import org.springframework.validation.BindException;
 import org.springframework.validation.FieldError;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
@@ -133,7 +136,7 @@ public class GlobalExceptionHandler {
         return json(HttpStatus.FORBIDDEN, Result.fail(ErrorCode.FORBIDDEN));
     }
 
-    /** 参数校验失败 → 40001 */
+    /** 参数校验失败（JSON Body） → 40001 */
     @ExceptionHandler(MethodArgumentNotValidException.class)
     public ResponseEntity<Result<Void>> handleValid(MethodArgumentNotValidException e) {
         // ⚠️ 两个坑：
@@ -143,6 +146,27 @@ public class GlobalExceptionHandler {
         //      直接传给 Result.fail 会让响应体里的 message 变成 null。
         FieldError fieldError = e.getBindingResult().getFieldError();
         String detail = fieldError == null ? null : fieldError.getDefaultMessage();
+        String message = StringUtils.hasText(detail) ? detail : ErrorCode.PARAM_INVALID.getMessage();
+        return json(HttpStatus.BAD_REQUEST, Result.fail(ErrorCode.PARAM_INVALID, message));
+    }
+
+    /** 参数校验失败（表单绑定） → 40001 */
+    @ExceptionHandler(BindException.class)
+    public ResponseEntity<Result<Void>> handleBind(BindException e) {
+        FieldError fieldError = e.getBindingResult().getFieldError();
+        String detail = fieldError == null ? null : fieldError.getDefaultMessage();
+        String message = StringUtils.hasText(detail) ? detail : ErrorCode.PARAM_INVALID.getMessage();
+        return json(HttpStatus.BAD_REQUEST, Result.fail(ErrorCode.PARAM_INVALID, message));
+    }
+
+    /** 路径变量 / 查询参数约束校验失败 → 40001 */
+    @ExceptionHandler(ConstraintViolationException.class)
+    public ResponseEntity<Result<Void>> handleConstraintViolation(ConstraintViolationException e) {
+        String detail = e.getConstraintViolations().stream()
+                .map(ConstraintViolation::getMessage)
+                .filter(StringUtils::hasText)
+                .findFirst()
+                .orElse(null);
         String message = StringUtils.hasText(detail) ? detail : ErrorCode.PARAM_INVALID.getMessage();
         return json(HttpStatus.BAD_REQUEST, Result.fail(ErrorCode.PARAM_INVALID, message));
     }

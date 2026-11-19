@@ -24,7 +24,7 @@ import lombok.Data;
 public class UserProfileUpdateDTO {
 
     @Schema(description = "昵称")
-    @Size(max = 64, message = "昵称最长 64 个字符")
+    @Size(max = 32, message = "昵称最长 32 个字符")
     private String nickname;
 
     @Schema(description = "头像地址")

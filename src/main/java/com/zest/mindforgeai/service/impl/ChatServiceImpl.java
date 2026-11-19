@@ -117,12 +117,9 @@ public class ChatServiceImpl implements ChatService {
         // ② 取最近几轮历史（在存完用户消息之后取，这样上下文是完整的）
         List<AiServiceClient.HistoryItem> history = loadHistory(conversationId);
 
-        // ③ 调 AI 服务 —— 这一步不占数据库事务（自动联合启用中的全站官方智库双路召回；
-        //    开启 Agent 模式且未绑单库时，自动放开当前用户的全部知识库 + 官方智库供工具检索）
+        // ③ 调 AI 服务 —— 这一步不占数据库事务
         boolean enableAgent = Boolean.TRUE.equals(dto.getEnableAgent());
-        String effectiveKbIds = kbId != null
-                ? knowledgeBaseService.resolveDualTrackKbIds(kbId)
-                : (enableAgent ? knowledgeBaseService.resolveSearchScopeKbIds(null) : null);
+        String effectiveKbIds = resolveEffectiveKbIds(kbId, enableAgent);
         AiServiceClient.ChatData data = aiClient.chat(new AiServiceClient.ChatRequest(
                 String.valueOf(userId),
                 effectiveKbIds,
@@ -135,19 +132,31 @@ public class ChatServiceImpl implements ChatService {
                 enableAgent));
 
         // ④ 存助手消息 + 引用（含 Agent 工具调度轨迹持久化）
-        String modelName = conversation.getModelName();
         List<ChatToolTraceVO> toolTrace = toToolTraceVOs(data.toolTrace());
         Long assistantId = saveMessage(conversationId, userId, ChatConstants.ROLE_ASSISTANT,
-                data.answer(), modelName, serializeToolTrace(toolTrace));
+                data.answer(), conversation.getModelName(), serializeToolTrace(toolTrace));
         List<SourceVO> sources = saveSources(assistantId, data.sources());
 
-        // ⑤ 会话的 updated_at 要更新，否则列表排序不对（按最后活跃时间排）
+        // ⑤ 会话的 updated_at 要更新，否则列表排序不对
         touchConversation(conversationId);
 
-        log.info("对话完成 conversationId={} 用户消息 {} 字，回答 {} 字，引用 {} 条，工具轨迹 {} 条",
+        log.info("[method=sendMessage] 对话完成 conversationId={} 用户消息 {} 字，回答 {} 字，引用 {} 条，工具轨迹 {} 条",
                 conversationId, dto.getMessage().length(),
                 data.answer() == null ? 0 : data.answer().length(), sources.size(), toolTrace.size());
 
+        return buildSendMessageResult(assistantId, data, sources, toolTrace);
+    }
+
+    private String resolveEffectiveKbIds(Long kbId, boolean enableAgent) {
+        return kbId != null
+                ? knowledgeBaseService.resolveDualTrackKbIds(kbId)
+                : (enableAgent ? knowledgeBaseService.resolveSearchScopeKbIds(null) : null);
+    }
+
+    private SendMessageResultVO buildSendMessageResult(Long assistantId,
+                                                       AiServiceClient.ChatData data,
+                                                       List<SourceVO> sources,
+                                                       List<ChatToolTraceVO> toolTrace) {
         SendMessageResultVO result = new SendMessageResultVO();
         result.setMessageId(String.valueOf(assistantId));
         result.setAnswer(data.answer());
@@ -180,16 +189,13 @@ public class ChatServiceImpl implements ChatService {
         // ② 取历史（在存完用户消息之后取，上下文才完整）
         List<AiServiceClient.HistoryItem> history = loadHistory(conversationId);
 
-        // ③ 累积器：引用、工具调度轨迹和回答都要等到 done 才能一起落库
-        List<AiServiceClient.Source> collected = new ArrayList<>();
-        List<ChatToolTraceVO> collectedTraces = new ArrayList<>();
-        Map<String, ChatToolTraceVO> traceByCallId = new HashMap<>();
-        StringBuilder streamed = new StringBuilder();
-
+        // ③ 累积器与事件桥接：由 ChatStreamBridge 管理状态流转与最终落库
         boolean enableAgent = Boolean.TRUE.equals(dto.getEnableAgent());
-        String effectiveKbIds = kbId != null
-                ? knowledgeBaseService.resolveDualTrackKbIds(kbId)
-                : (enableAgent ? knowledgeBaseService.resolveSearchScopeKbIds(null) : null);
+        String effectiveKbIds = resolveEffectiveKbIds(kbId, enableAgent);
+
+        AiServiceClient.ChatStreamHandler bridge = new ChatStreamBridge(
+                conversationId, userId, conversation.getModelName(), handler);
+
         aiClient.chatStream(new AiServiceClient.ChatRequest(
                 String.valueOf(userId),
                 effectiveKbIds,
@@ -199,91 +205,101 @@ public class ChatServiceImpl implements ChatService {
                 Boolean.TRUE.equals(dto.getEnableRerank()),
                 dto.getPromptId(),
                 history,
-                enableAgent), new AiServiceClient.ChatStreamHandler() {
+                enableAgent), bridge);
+    }
 
-            @Override
-            public void onSources(List<AiServiceClient.Source> sources,
-                                  boolean hasContext, boolean contextTruncated) {
-                collected.clear();
-                if (sources != null) {
-                    collected.addAll(sources);
-                }
-                // ★ 立刻推给前端 —— 这就是流式的价值：用户马上看到「参考了哪几段」，
-                //   不用等模型生成完。攒着最后一起给等于白做流式。
-                handler.onSources(toSourceVOs(sources), hasContext, contextTruncated);
+    private class ChatStreamBridge implements AiServiceClient.ChatStreamHandler {
+        private final Long conversationId;
+        private final Long userId;
+        private final String modelName;
+        private final ChatStreamHandler handler;
+        private final List<AiServiceClient.Source> collected = new ArrayList<>();
+        private final List<ChatToolTraceVO> collectedTraces = new ArrayList<>();
+        private final Map<String, ChatToolTraceVO> traceByCallId = new HashMap<>();
+        private final StringBuilder streamed = new StringBuilder();
+
+        ChatStreamBridge(Long conversationId, Long userId, String modelName, ChatStreamHandler handler) {
+            this.conversationId = conversationId;
+            this.userId = userId;
+            this.modelName = modelName;
+            this.handler = handler;
+        }
+
+        @Override
+        public void onSources(List<AiServiceClient.Source> sources,
+                              boolean hasContext, boolean contextTruncated) {
+            collected.clear();
+            if (sources != null) {
+                collected.addAll(sources);
             }
+            handler.onSources(toSourceVOs(sources), hasContext, contextTruncated);
+        }
 
-            @Override
-            public void onToolCall(String callId, String toolName, String displayName,
-                                   String toolType, Map<String, Object> arguments, Integer step) {
-                String safeCallId = StringUtils.hasText(callId) ? callId : ("call_" + collectedTraces.size());
-                ChatToolTraceVO trace = new ChatToolTraceVO()
-                        .setCallId(safeCallId)
+        @Override
+        public void onToolCall(String callId, String toolName, String displayName,
+                               String toolType, Map<String, Object> arguments, Integer step) {
+            String safeCallId = StringUtils.hasText(callId) ? callId : ("call_" + collectedTraces.size());
+            ChatToolTraceVO trace = new ChatToolTraceVO()
+                    .setCallId(safeCallId)
+                    .setToolName(toolName)
+                    .setDisplayName(StringUtils.hasText(displayName) ? displayName : toolName)
+                    .setToolType(StringUtils.hasText(toolType) ? toolType : "BUILTIN")
+                    .setArguments(arguments != null ? arguments : Map.of())
+                    .setStep(Objects.requireNonNullElse(step, 1))
+                    .setStatus("running");
+            collectedTraces.add(trace);
+            traceByCallId.put(safeCallId, trace);
+            handler.onToolCall(callId, toolName, displayName, toolType, arguments, step);
+        }
+
+        @Override
+        public void onToolResult(String callId, String toolName, String displayName,
+                                 boolean success, int durationMs, String summary, Integer step) {
+            ChatToolTraceVO trace = StringUtils.hasText(callId) ? traceByCallId.get(callId) : null;
+            if (trace == null) {
+                trace = new ChatToolTraceVO()
+                        .setCallId(StringUtils.hasText(callId) ? callId : ("call_" + collectedTraces.size()))
                         .setToolName(toolName)
                         .setDisplayName(StringUtils.hasText(displayName) ? displayName : toolName)
-                        .setToolType(StringUtils.hasText(toolType) ? toolType : "BUILTIN")
-                        .setArguments(arguments != null ? arguments : Map.of())
-                        .setStep(Objects.requireNonNullElse(step, 1))
-                        .setStatus("running");
+                        .setToolType("BUILTIN")
+                        .setArguments(Map.of())
+                        .setStep(Objects.requireNonNullElse(step, 1));
                 collectedTraces.add(trace);
-                traceByCallId.put(safeCallId, trace);
-                handler.onToolCall(callId, toolName, displayName, toolType, arguments, step);
             }
+            trace.setStatus(success ? "success" : "error")
+                    .setDurationMs(durationMs)
+                    .setSummary(summary);
+            handler.onToolResult(callId, toolName, displayName, success, durationMs, summary, step);
+        }
 
-            @Override
-            public void onToolResult(String callId, String toolName, String displayName,
-                                     boolean success, int durationMs, String summary, Integer step) {
-                ChatToolTraceVO trace = StringUtils.hasText(callId) ? traceByCallId.get(callId) : null;
-                if (trace == null) {
-                    trace = new ChatToolTraceVO()
-                            .setCallId(StringUtils.hasText(callId) ? callId : ("call_" + collectedTraces.size()))
-                            .setToolName(toolName)
-                            .setDisplayName(StringUtils.hasText(displayName) ? displayName : toolName)
-                            .setToolType("BUILTIN")
-                            .setArguments(Map.of())
-                            .setStep(Objects.requireNonNullElse(step, 1));
-                    collectedTraces.add(trace);
-                }
-                trace.setStatus(success ? "success" : "error")
-                        .setDurationMs(durationMs)
-                        .setSummary(summary);
-                handler.onToolResult(callId, toolName, displayName, success, durationMs, summary, step);
-            }
+        @Override
+        public void onDelta(String text) {
+            streamed.append(text);
+            handler.onDelta(text);
+        }
 
-            @Override
-            public void onDelta(String text) {
-                streamed.append(text);
-                handler.onDelta(text);
-            }
+        @Override
+        public void onDone(String fullAnswer, boolean hasAnswer) {
+            String answer = fullAnswer != null ? fullAnswer : streamed.toString();
 
-            @Override
-            public void onDone(String fullAnswer, boolean hasAnswer) {
-                // 用 AI 回传的完整回答落库，而不是自己拼的增量 ——
-                // 增量拼接偶尔会漏字（网络分包、编码），完整回答才是权威版本。
-                String answer = fullAnswer != null ? fullAnswer : streamed.toString();
+            Long assistantId = saveMessage(conversationId, userId,
+                    ChatConstants.ROLE_ASSISTANT, answer, modelName,
+                    serializeToolTrace(collectedTraces));
+            List<SourceVO> sources = saveSources(assistantId, collected);
+            touchConversation(conversationId);
 
-                Long assistantId = saveMessage(conversationId, userId,
-                        ChatConstants.ROLE_ASSISTANT, answer, conversation.getModelName(),
-                        serializeToolTrace(collectedTraces));
-                List<SourceVO> sources = saveSources(assistantId, collected);
-                touchConversation(conversationId);
+            log.info("[method=chatStream] 流式对话完成 conversationId={} 回答 {} 字，引用 {} 条，工具轨迹 {} 条",
+                    conversationId, answer.length(), sources.size(), collectedTraces.size());
 
-                log.info("流式对话完成 conversationId={} 回答 {} 字，引用 {} 条，工具轨迹 {} 条",
-                        conversationId, answer.length(), sources.size(), collectedTraces.size());
+            handler.onDone(String.valueOf(assistantId), answer, hasAnswer);
+        }
 
-                handler.onDone(String.valueOf(assistantId), answer, hasAnswer);
-            }
-
-            @Override
-            public void onError(int code, String message) {
-                // ⚠️ 刻意【不落库】：半截回答存下来会和完整回答长得一模一样，
-                //    下一轮还会被当成历史喂回模型，等于让它以为自己上次就是这么答的。
-                //    宁可丢掉，让用户重试（用户消息已经存了，会话不会空）。
-                log.warn("流式对话出错 conversationId={} code={} message={}（已输出 {} 字，未落库）",
-                        conversationId, code, message, streamed.length());
-                handler.onError(code, message);
-            }
-        });
+        @Override
+        public void onError(int code, String message) {
+            log.warn("[method=chatStream] 流式对话出错 conversationId={} code={} message={}（已输出 {} 字，未落库）",
+                    conversationId, code, message, streamed.length());
+            handler.onError(code, message);
+        }
     }
 
     @Override
@@ -335,79 +351,60 @@ public class ChatServiceImpl implements ChatService {
             return List.of();
         }
 
-        List<Long> documentIds = sources.stream()
-                .map(s -> parseLong(s.documentId()))
-                .filter(Objects::nonNull)
-                .distinct()
-                .toList();
-
-        Map<Long, Document> docMap = documentIds.isEmpty() ? Map.of()
-                : documentMapper.selectList(Wrappers.<Document>lambdaQuery()
-                        .select(Document::getId, Document::getFileName, Document::getKnowledgeBaseId)
-                        .in(Document::getId, documentIds))
-                .stream()
-                .collect(Collectors.toMap(Document::getId, d -> d, (a, b) -> a));
-
-        Map<String, Long> chunkIdMap = documentIds.isEmpty() ? Map.of()
-                : chunkMapper.selectList(Wrappers.<DocumentChunk>lambdaQuery()
-                        .select(DocumentChunk::getId, DocumentChunk::getDocumentId,
-                                DocumentChunk::getChunkIndex)
-                        .in(DocumentChunk::getDocumentId, documentIds))
-                .stream()
-                .collect(Collectors.toMap(
-                        c -> chunkKey(c.getDocumentId(), c.getChunkIndex()),
-                        DocumentChunk::getId,
-                        (a, b) -> a));
-
-        // 知识库名与「是否官方库」：一次查完，避免逐条查
-        Set<Long> kbIds = docMap.values().stream()
-                .map(Document::getKnowledgeBaseId)
-                .filter(Objects::nonNull)
-                .collect(Collectors.toSet());
-        Map<Long, KnowledgeBase> kbMap = kbIds.isEmpty() ? Map.of()
-                : knowledgeBaseService.listByIds(kbIds).stream()
-                        .collect(Collectors.toMap(KnowledgeBase::getId, kb -> kb, (a, b) -> a));
+        List<Long> documentIds = extractDistinctDocumentIds(sources);
+        Map<Long, Document> docMap = loadDocumentsByIds(documentIds);
+        Map<String, Long> chunkIdMap = loadChunkIdMap(documentIds);
+        Map<Long, KnowledgeBase> kbMap = loadKnowledgeBases(docMap);
 
         List<SearchHitVO> hits = new ArrayList<>(sources.size());
         for (AiServiceClient.Source src : sources) {
-            Long documentId = parseLong(src.documentId());
-            Document doc = documentId == null ? null : docMap.get(documentId);
-            if (doc == null) {
-                log.warn("检索命中的文档不存在或已删除（documentId={}），已跳过", src.documentId());
-                continue;
+            SearchHitVO hit = buildSearchHit(src, docMap, chunkIdMap, kbMap);
+            if (hit != null) {
+                hits.add(hit);
             }
-
-            Long chunkId = chunkIdMap.get(chunkKey(documentId, src.chunkIndex()));
-            if (chunkId == null) {
-                log.warn("找不到对应的分块（documentId={} chunkIndex={}），已跳过",
-                        documentId, src.chunkIndex());
-                continue;
-            }
-
-            SearchHitVO hit = new SearchHitVO();
-            hit.setDocumentId(String.valueOf(documentId));
-            hit.setDocumentName(doc.getFileName());
-            hit.setChunkId(String.valueOf(chunkId));
-            hit.setChunkIndex(src.chunkIndex());
-            // 与聊天引用保持一致：pageNo 取 chunkIndex（分块序号即页码口径）
-            hit.setPageNo(src.chunkIndex());
-            hit.setContent(src.content());
-            hit.setScore(src.score());
-
-            KnowledgeBase kb = doc.getKnowledgeBaseId() == null ? null : kbMap.get(doc.getKnowledgeBaseId());
-            if (kb != null) {
-                hit.setKnowledgeBaseId(String.valueOf(kb.getId()));
-                hit.setKnowledgeBaseName(kb.getName());
-                hit.setFromSystemKb(Integer.valueOf(1).equals(kb.getIsSystem()));
-            } else if (doc.getKnowledgeBaseId() != null) {
-                // 知识库被删了（逻辑删）但文档还在 —— 标出 id 与名字缺失，别塞假名字
-                hit.setKnowledgeBaseId(String.valueOf(doc.getKnowledgeBaseId()));
-                hit.setFromSystemKb(false);
-            }
-
-            hits.add(hit);
         }
         return hits;
+    }
+
+    private SearchHitVO buildSearchHit(AiServiceClient.Source src,
+                                       Map<Long, Document> docMap,
+                                       Map<String, Long> chunkIdMap,
+                                       Map<Long, KnowledgeBase> kbMap) {
+        Long documentId = parseLong(src.documentId());
+        Document doc = documentId == null ? null : docMap.get(documentId);
+        if (doc == null) {
+            log.warn("[method=toSearchHits] 检索命中的文档不存在或已删除（documentId={}），已跳过", src.documentId());
+            return null;
+        }
+
+        Long chunkId = chunkIdMap.get(chunkKey(documentId, src.chunkIndex()));
+        if (chunkId == null) {
+            log.warn("[method=toSearchHits] 找不到对应的分块（documentId={} chunkIndex={}），已跳过",
+                    documentId, src.chunkIndex());
+            return null;
+        }
+
+        SearchHitVO hit = new SearchHitVO();
+        hit.setDocumentId(String.valueOf(documentId));
+        hit.setDocumentName(doc.getFileName());
+        hit.setChunkId(String.valueOf(chunkId));
+        hit.setChunkIndex(src.chunkIndex());
+        // 与聊天引用保持一致：pageNo 取 chunkIndex（分块序号即页码口径）
+        hit.setPageNo(src.chunkIndex());
+        hit.setContent(src.content());
+        hit.setScore(src.score());
+
+        KnowledgeBase kb = doc.getKnowledgeBaseId() == null ? null : kbMap.get(doc.getKnowledgeBaseId());
+        if (kb != null) {
+            hit.setKnowledgeBaseId(String.valueOf(kb.getId()));
+            hit.setKnowledgeBaseName(kb.getName());
+            hit.setFromSystemKb(Integer.valueOf(1).equals(kb.getIsSystem()));
+        } else if (doc.getKnowledgeBaseId() != null) {
+            // 知识库被删了（逻辑删）但文档还在 —— 标出 id 与名字缺失，别塞假名字
+            hit.setKnowledgeBaseId(String.valueOf(doc.getKnowledgeBaseId()));
+            hit.setFromSystemKb(false);
+        }
+        return hit;
     }
 
     @Override
@@ -580,65 +577,97 @@ public class ChatServiceImpl implements ChatService {
             return List.of();
         }
 
-        List<Long> documentIds = sources.stream()
+        List<Long> documentIds = extractDistinctDocumentIds(sources);
+        Map<Long, Document> docMap = loadDocumentsByIds(documentIds);
+        Map<String, Long> chunkIdMap = loadChunkIdMap(documentIds);
+
+        List<SourceVO> result = new ArrayList<>(sources.size());
+        for (AiServiceClient.Source src : sources) {
+            SourceVO sourceVO = buildSourceVO(src, docMap, chunkIdMap);
+            if (sourceVO != null) {
+                result.add(sourceVO);
+            }
+        }
+        return result;
+    }
+
+    private SourceVO buildSourceVO(AiServiceClient.Source src,
+                                   Map<Long, Document> docMap,
+                                   Map<String, Long> chunkIdMap) {
+        Long documentId = parseLong(src.documentId());
+        if (documentId == null) {
+            log.warn("[method=toSourceVOs] AI 服务返回的引用缺少 documentId，已跳过：{}", src);
+            return null;
+        }
+        Document doc = docMap.get(documentId);
+        if (doc == null) {
+            log.warn("[method=toSourceVOs] 引用所属文档不存在或已删除（documentId={}），已跳过", documentId);
+            return null;
+        }
+
+        Long chunkId = chunkIdMap.get(chunkKey(documentId, src.chunkIndex()));
+        if (chunkId == null) {
+            // 分块可能刚被重处理过（先删后插），向量库还是旧的 —— 这种悬空引用直接跳过，
+            // 总比让前端点进去报 404 好
+            log.warn("[method=toSourceVOs] 找不到对应的分块（documentId={} chunkIndex={} vectorId={}），已跳过",
+                    documentId, src.chunkIndex(), src.chunkId());
+            return null;
+        }
+
+        ChatSource source = new ChatSource()
+                .setDocumentId(documentId)
+                .setChunkId(chunkId)
+                .setPageNo(src.chunkIndex())
+                .setRelevanceScore(src.score() == null
+                        ? null : BigDecimal.valueOf(src.score()));
+
+        return SourceVO.of(source, doc.getFileName());
+    }
+
+    private List<Long> extractDistinctDocumentIds(List<AiServiceClient.Source> sources) {
+        return sources.stream()
                 .map(s -> parseLong(s.documentId()))
                 .filter(Objects::nonNull)
                 .distinct()
                 .toList();
+    }
 
-        // 一次查出涉及的文档名 + 这些文档的全部分块，避免逐条查
-        Map<Long, String> nameMap = documentIds.isEmpty() ? Map.of()
-                : documentMapper.selectList(Wrappers.<Document>lambdaQuery()
-                        .select(Document::getId, Document::getFileName)
-                        .in(Document::getId, documentIds))
+    private Map<Long, Document> loadDocumentsByIds(List<Long> documentIds) {
+        if (documentIds.isEmpty()) {
+            return Map.of();
+        }
+        return documentMapper.selectList(Wrappers.<Document>lambdaQuery()
+                .select(Document::getId, Document::getFileName, Document::getKnowledgeBaseId)
+                .in(Document::getId, documentIds))
                 .stream()
-                .collect(Collectors.toMap(Document::getId, Document::getFileName,
-                        (a, b) -> a));
+                .collect(Collectors.toMap(Document::getId, d -> d, (a, b) -> a));
+    }
 
-        Map<String, Long> chunkIdMap = documentIds.isEmpty() ? Map.of()
-                : chunkMapper.selectList(Wrappers.<DocumentChunk>lambdaQuery()
-                        .select(DocumentChunk::getId, DocumentChunk::getDocumentId,
-                                DocumentChunk::getChunkIndex)
-                        .in(DocumentChunk::getDocumentId, documentIds))
+    private Map<String, Long> loadChunkIdMap(List<Long> documentIds) {
+        if (documentIds.isEmpty()) {
+            return Map.of();
+        }
+        return chunkMapper.selectList(Wrappers.<DocumentChunk>lambdaQuery()
+                .select(DocumentChunk::getId, DocumentChunk::getDocumentId,
+                        DocumentChunk::getChunkIndex)
+                .in(DocumentChunk::getDocumentId, documentIds))
                 .stream()
                 .collect(Collectors.toMap(
                         c -> chunkKey(c.getDocumentId(), c.getChunkIndex()),
                         DocumentChunk::getId,
                         (a, b) -> a));
+    }
 
-        List<SourceVO> result = new ArrayList<>(sources.size());
-
-        for (AiServiceClient.Source src : sources) {
-            Long documentId = parseLong(src.documentId());
-            if (documentId == null) {
-                log.warn("AI 服务返回的引用缺少 documentId，已跳过：{}", src);
-                continue;
-            }
-            if (!nameMap.containsKey(documentId)) {
-                log.warn("引用所属文档不存在或已删除（documentId={}），已跳过", documentId);
-                continue;
-            }
-
-            Long chunkId = chunkIdMap.get(chunkKey(documentId, src.chunkIndex()));
-            if (chunkId == null) {
-                // 分块可能刚被重处理过（先删后插），向量库还是旧的 —— 这种悬空引用直接跳过，
-                // 总比让前端点进去报 404 好
-                log.warn("找不到对应的分块（documentId={} chunkIndex={} vectorId={}），已跳过",
-                        documentId, src.chunkIndex(), src.chunkId());
-                continue;
-            }
-
-            ChatSource source = new ChatSource()
-                    .setDocumentId(documentId)
-                    .setChunkId(chunkId)
-                    .setPageNo(src.chunkIndex())
-                    .setRelevanceScore(src.score() == null
-                            ? null : BigDecimal.valueOf(src.score()));
-
-            result.add(SourceVO.of(source, nameMap.get(documentId)));
+    private Map<Long, KnowledgeBase> loadKnowledgeBases(Map<Long, Document> docMap) {
+        Set<Long> kbIds = docMap.values().stream()
+                .map(Document::getKnowledgeBaseId)
+                .filter(Objects::nonNull)
+                .collect(Collectors.toSet());
+        if (kbIds.isEmpty()) {
+            return Map.of();
         }
-
-        return result;
+        return knowledgeBaseService.listByIds(kbIds).stream()
+                .collect(Collectors.toMap(KnowledgeBase::getId, kb -> kb, (a, b) -> a));
     }
 
     /** 分块在「文档 + 序号」维度上的唯一键，用来把向量库的引用映射回数据库 id */

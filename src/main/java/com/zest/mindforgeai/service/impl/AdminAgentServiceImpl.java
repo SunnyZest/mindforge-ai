@@ -143,8 +143,24 @@ public class AdminAgentServiceImpl implements AdminAgentService {
             throw new BizException(ErrorCode.AGENT_TOOL_NOT_FOUND);
         }
 
-        boolean isBuiltin = TYPE_BUILTIN.equals(existing.getToolType());
+        applyCommonToolUpdates(existing, dto);
+        if (!TYPE_BUILTIN.equals(existing.getToolType())) {
+            applyCustomToolUpdates(existing, dto);
+        }
 
+        toolMapper.updateById(existing);
+
+        auditService.recordSuccess(
+                AuditConstants.ACTION_AGENT_TOOL_UPDATE,
+                AuditConstants.RESOURCE_AGENT_TOOL,
+                String.valueOf(existing.getId()),
+                Map.of("code", existing.getCode(), "status", existing.getStatus()));
+
+        refreshAgentConfigAfterCommit();
+        return AgentToolVO.of(toolMapper.selectById(existing.getId()));
+    }
+
+    private void applyCommonToolUpdates(SysAgentTool existing, AgentToolUpdateDTO dto) {
         if (StringUtils.hasText(dto.getName())) {
             existing.setName(dto.getName().trim());
         }
@@ -160,35 +176,24 @@ public class AdminAgentServiceImpl implements AdminAgentService {
         if (dto.getSortOrder() != null) {
             existing.setSortOrder(dto.getSortOrder());
         }
+    }
 
-        if (!isBuiltin) {
-            if (dto.getParametersSchema() != null) {
-                existing.setParametersSchema(validateAndNormalizeSchema(dto.getParametersSchema()));
-            }
-            if (StringUtils.hasText(dto.getHttpUrl())) {
-                existing.setHttpUrl(dto.getHttpUrl().trim());
-            }
-            if (StringUtils.hasText(dto.getHttpMethod())) {
-                existing.setHttpMethod(normalizeHttpMethod(dto.getHttpMethod()));
-            }
-            if (TYPE_MCP_HTTP.equals(existing.getToolType()) && StringUtils.hasText(dto.getMcpToolName())) {
-                existing.setMcpToolName(dto.getMcpToolName().trim());
-            }
-            if (dto.getAuthHeaders() != null) {
-                applyAuthHeaders(existing, dto.getAuthHeaders());
-            }
+    private void applyCustomToolUpdates(SysAgentTool existing, AgentToolUpdateDTO dto) {
+        if (dto.getParametersSchema() != null) {
+            existing.setParametersSchema(validateAndNormalizeSchema(dto.getParametersSchema()));
         }
-
-        toolMapper.updateById(existing);
-
-        auditService.recordSuccess(
-                AuditConstants.ACTION_AGENT_TOOL_UPDATE,
-                AuditConstants.RESOURCE_AGENT_TOOL,
-                String.valueOf(existing.getId()),
-                Map.of("code", existing.getCode(), "status", existing.getStatus()));
-
-        refreshAgentConfigAfterCommit();
-        return AgentToolVO.of(toolMapper.selectById(existing.getId()));
+        if (StringUtils.hasText(dto.getHttpUrl())) {
+            existing.setHttpUrl(dto.getHttpUrl().trim());
+        }
+        if (StringUtils.hasText(dto.getHttpMethod())) {
+            existing.setHttpMethod(normalizeHttpMethod(dto.getHttpMethod()));
+        }
+        if (TYPE_MCP_HTTP.equals(existing.getToolType()) && StringUtils.hasText(dto.getMcpToolName())) {
+            existing.setMcpToolName(dto.getMcpToolName().trim());
+        }
+        if (dto.getAuthHeaders() != null) {
+            applyAuthHeaders(existing, dto.getAuthHeaders());
+        }
     }
 
     @Override

@@ -97,51 +97,43 @@ public class RefreshTokenServiceImpl extends ServiceImpl<RefreshTokenMapper, Sys
             throw new BizException(ErrorCode.TOKEN_INVALID, "refreshToken 无效，请重新登录");
         }
 
-        // 已撤销的 token 又被使用 —— 但「为什么撤销」决定了要不要按泄露处理：
-        //
-        //   ROTATED（轮转作废）：这个 token 已经换过一次新的，现在又冒出来，
-        //       说明它被复制走了 → 判定泄露，撤销该用户全部会话。
-        //   LOGOUT / KICKED / REVOKE_OTHERS：用户主动作废的，客户端并不知道，
-        //       下次刷新仍会拿着旧 token 来。这是【正常现象】，只拒绝这一次。
-        //       ⚠️ 不区分的话，「在 A 设备踢掉 B」会让 B 一刷新就把 A 也带下线。
-        //   null（加字段之前的老数据）：保持旧行为，按泄露处理。
         if (record.getRevokedAt() != null) {
-            String reason = record.getRevokedReason();
-            if (reason != null && !SessionConstants.RevokeReason.ROTATED.equals(reason)) {
-                log.info("使用已作废的 refreshToken（原因 {}），拒绝本次刷新 userId={}",
-                        reason, record.getUserId());
-                throw new BizException(ErrorCode.TOKEN_INVALID, "该会话已退出，请重新登录");
-            }
-
-            Long userId = record.getUserId();
-            log.warn("检测到 refreshToken 重放！userId={} tokenId={}，撤销该用户全部 refreshToken",
-                    userId, record.getId());
-
-            // ⚠️ 必须用独立事务提交：本方法带 @Transactional，下面抛出的 BizException
-            //    会回滚当前事务；若 revokeAll 参与其中，等于白做（重放检测失效）。
-            requiresNewTx.executeWithoutResult(status -> revokeAll(userId));
-
-            throw new BizException(ErrorCode.TOKEN_INVALID, "refreshToken 已失效，请重新登录");
+            handleRevokedToken(record);
         }
 
         if (record.getExpiresAt().isBefore(LocalDateTime.now())) {
             throw new BizException(ErrorCode.TOKEN_EXPIRED, "refreshToken 已过期，请重新登录");
         }
 
-        // 轮换：旧的立即作废，防止被偷后长期使用。
-        // 原因记成 ROTATED —— 只有它会在下次被使用时触发重放检测。
+        return rotateAndIssueNewToken(record);
+    }
+
+    private void handleRevokedToken(SysRefreshToken record) {
+        String reason = record.getRevokedReason();
+        if (reason != null && !SessionConstants.RevokeReason.ROTATED.equals(reason)) {
+            log.info("[method=refresh] 使用已作废的 refreshToken（原因 {}），拒绝本次刷新 userId={}",
+                    reason, record.getUserId());
+            throw new BizException(ErrorCode.TOKEN_INVALID, "该会话已退出，请重新登录");
+        }
+
+        Long userId = record.getUserId();
+        log.warn("[method=refresh] 检测到 refreshToken 重放！userId={} tokenId={}，撤销该用户全部 refreshToken",
+                userId, record.getId());
+
+        // ⚠️ 必须用独立事务提交：本方法带 @Transactional，下面抛出的 BizException
+        //    会回滚当前事务；若 revokeAll 参与其中，等于白做（重放检测失效）。
+        requiresNewTx.executeWithoutResult(status -> revokeAll(userId));
+        throw new BizException(ErrorCode.TOKEN_INVALID, "refreshToken 已失效，请重新登录");
+    }
+
+    private RefreshResult rotateAndIssueNewToken(SysRefreshToken record) {
+        // 轮换：旧的立即作废，防止被偷后长期使用
         record.setRevokedAt(LocalDateTime.now())
                 .setRevokedReason(SessionConstants.RevokeReason.ROTATED);
         updateById(record);
 
-        // ★ 会话继承：新 token 沿用同一个 sessionId，否则每刷新一次
-        //   「登录设备列表」就多一行（access token 30 分钟一刷，一天 48 行）。
-        //   老 token（加字段之前签发的）没有 sessionId，这里补一个新的 ——
-        //   用户刷新一次就自动补上，不需要专门写迁移脚本。
+        // 会话继承：沿用 sessionId
         Long sessionId = record.getSessionId() != null ? record.getSessionId() : IdWorker.getId();
-
-        // IP / UA 沿用登录时的：刷新请求不重新采集。UA 可能变（浏览器升级），
-        // 但跟着变会让用户以为「换设备了」，反而误导。
         String newToken = issue(record.getUserId(), sessionId, record.getEndType(),
                 record.getIp(), record.getUserAgent());
 

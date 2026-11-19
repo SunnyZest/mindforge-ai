@@ -219,15 +219,13 @@ public class InternalAgentServiceImpl implements InternalAgentService {
         List<Interview> interviews = interviewMapper.selectList(
                 new LambdaQueryWrapper<Interview>().eq(Interview::getUserId, userId));
 
+        if (interviews.isEmpty()) {
+            return Map.of("stats", Map.of("totalAnswered", 0, "weakCount", 0, "masteredCount", 0),
+                    "mistakes", List.of());
+        }
+
         Map<Long, String> titleByInterviewId = interviews.stream()
                 .collect(Collectors.toMap(Interview::getId, i -> i.getTitle() != null ? i.getTitle() : "模拟面试"));
-
-        if (interviews.isEmpty()) {
-            Map<String, Object> empty = new LinkedHashMap<>();
-            empty.put("stats", Map.of("totalAnswered", 0, "weakCount", 0, "masteredCount", 0));
-            empty.put("mistakes", List.of());
-            return empty;
-        }
 
         List<InterviewQuestion> answered = questionMapper.selectList(
                 new LambdaQueryWrapper<InterviewQuestion>()
@@ -239,6 +237,17 @@ public class InternalAgentServiceImpl implements InternalAgentService {
         long weakCount = answered.stream()
                 .filter(q -> q.getScore() != null && q.getScore().compareTo(MASTERY_THRESHOLD) < 0)
                 .count();
+
+        String filter = masteryStatus == null ? "" : masteryStatus.trim().toUpperCase(Locale.ROOT);
+        List<Map<String, Object>> filtered = filterMistakeQuestions(answered, titleByInterviewId, filter, safeLimit);
+
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("stats", calculateMistakeStats(answered, weakCount));
+        result.put("mistakes", filtered);
+        return result;
+    }
+
+    private Map<String, Object> calculateMistakeStats(List<InterviewQuestion> answered, long weakCount) {
         long masteredCount = answered.size() - weakCount;
         BigDecimal avgScore = answered.isEmpty() ? null : answered.stream()
                 .map(InterviewQuestion::getScore)
@@ -246,7 +255,17 @@ public class InternalAgentServiceImpl implements InternalAgentService {
                 .reduce(BigDecimal.ZERO, BigDecimal::add)
                 .divide(BigDecimal.valueOf(answered.size()), 1, RoundingMode.HALF_UP);
 
-        String filter = masteryStatus == null ? "" : masteryStatus.trim().toUpperCase(Locale.ROOT);
+        Map<String, Object> stats = new LinkedHashMap<>();
+        stats.put("totalAnswered", answered.size());
+        stats.put("weakCount", weakCount);
+        stats.put("masteredCount", masteredCount);
+        stats.put("averageScore", avgScore);
+        return stats;
+    }
+
+    private List<Map<String, Object>> filterMistakeQuestions(List<InterviewQuestion> answered,
+                                                             Map<Long, String> titleByInterviewId,
+                                                             String filter, int safeLimit) {
         List<Map<String, Object>> filtered = new ArrayList<>();
         for (InterviewQuestion q : answered) {
             boolean isWeak = q.getScore().compareTo(MASTERY_THRESHOLD) < 0;
@@ -270,17 +289,7 @@ public class InternalAgentServiceImpl implements InternalAgentService {
             item.put("expectedPoints", truncate(q.getExpectedPoints(), 600));
             filtered.add(item);
         }
-
-        Map<String, Object> stats = new LinkedHashMap<>();
-        stats.put("totalAnswered", answered.size());
-        stats.put("weakCount", weakCount);
-        stats.put("masteredCount", masteredCount);
-        stats.put("averageScore", avgScore);
-
-        Map<String, Object> result = new LinkedHashMap<>();
-        result.put("stats", stats);
-        result.put("mistakes", filtered);
-        return result;
+        return filtered;
     }
 
     private Map<String, String> decryptHeadersQuietly(SysAgentTool tool) {

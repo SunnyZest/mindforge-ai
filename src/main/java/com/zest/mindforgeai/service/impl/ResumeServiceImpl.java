@@ -268,46 +268,15 @@ public class ResumeServiceImpl extends ServiceImpl<ResumeMapper, Resume> impleme
     @Override
     public ResumeParsedVO parse(Long id) {
         Resume resume = requireOwned(id);
+        ParsableFile parsable = validateResumeFileForParse(resume);
 
-        if (resume.getFileId() == null) {
-            throw new BizException(ErrorCode.PARAM_INVALID,
-                    "这份简历没有原始文件，无法解析");
-        }
-        // 并发保护：解析要几十秒，这期间再点一次会起第二个 AI 调用 ——
-        // 两次结果互相覆盖，而且白烧一遍 token。
-        if (PARSING.equals(resume.getParseStatus())) {
-            throw new BizException(ErrorCode.STATUS_CONFLICT, "简历正在解析中，请稍候");
-        }
-
-        SysFile file = loadFile(resume.getFileId());
-        if (file == null) {
-            throw new BizException(ErrorCode.RESOURCE_NOT_FOUND, "简历的原始文件记录已不存在");
-        }
-
-        // Python 侧的 parse() 按扩展名大写匹配（TXT / MD / MARKDOWN / PDF / DOCX / HTML / HTM）
-        String fileType = UploadConstants.extensionOf(file.getOriginalName()).toUpperCase();
-        if (!UploadConstants.RESUME_EXT.contains(fileType.toLowerCase())) {
-            throw new BizException(ErrorCode.FILE_TYPE_UNSUPPORTED, "不支持的文件类型：" + fileType);
-        }
-
-        // ★ 先标 PARSING 并【独立提交】。
-        //   这一步必须自己提交，不能和结果写在同一个事务里 ——
-        //   整段解析要几十秒，共用一个事务的话 PARSING 对外永远不可见（未提交），
-        //   前端轮询只会一直看到 PENDING，还以为没开始。
         markParseStatus(id, PARSING, null);
 
         try {
-            ResumeParseData data = aiServiceClient.parseResume(new ResumeParseRequest(
-                    String.valueOf(SecurityUtils.getUserId()),
-                    String.valueOf(id),
-                    // OSS 预签名地址由 Java 签发，Python 侧不需要任何 OSS 密钥
-                    fileService.downloadUrl(file),
-                    fileType,
-                    resume.getTargetPosition()));
-
+            ResumeParseData data = executeAiParse(id, parsable.file(), parsable.fileType(), resume.getTargetPosition());
             persistParsed(id, data);
 
-            log.info("简历解析成功 resumeId={} 技能={} 项 文本截断={}",
+            log.info("[method=parse] 简历解析成功 resumeId={} 技能={} 项 文本截断={}",
                     id, data.skills() == null ? 0 : data.skills().size(),
                     Boolean.TRUE.equals(data.truncated()));
 
@@ -317,20 +286,43 @@ public class ResumeServiceImpl extends ServiceImpl<ResumeMapper, Resume> impleme
                            "truncated", Boolean.TRUE.equals(data.truncated())));
 
         } catch (RuntimeException e) {
-            // 失败也要留痕：把原因写进 error_message，前端才能说出「为什么失败」，
-            // 而不是只显示一个 FAILED。写完【照常抛出】——
-            // 这次请求本身也是失败的，调用方必须知道。
-            //
-            // ⚠️ 刻意【不动】raw_content / structured_json / resume_skill：
-            //    正文没变，上一次成功的结果依然是对的。
-            //    因为一次重试失败就把用户已有的解析结果删掉，代价太大。
-            //    所以 parseStatus 是「最近一次尝试」，structuredJson 是「最近一次成功」。
             markParseStatus(id, FAILED, truncateError(e.getMessage()));
-            log.error("简历解析失败 resumeId={}", id, e);
+            log.error("[method=parse] 简历解析失败 resumeId={}", id, e);
             throw e;
         }
 
         return getParsed(id);
+    }
+
+    private record ParsableFile(SysFile file, String fileType) {}
+
+    private ParsableFile validateResumeFileForParse(Resume resume) {
+        if (resume.getFileId() == null) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "这份简历没有原始文件，无法解析");
+        }
+        if (PARSING.equals(resume.getParseStatus())) {
+            throw new BizException(ErrorCode.STATUS_CONFLICT, "简历正在解析中，请稍候");
+        }
+
+        SysFile file = loadFile(resume.getFileId());
+        if (file == null) {
+            throw new BizException(ErrorCode.RESOURCE_NOT_FOUND, "简历的原始文件记录已不存在");
+        }
+
+        String fileType = UploadConstants.extensionOf(file.getOriginalName()).toUpperCase();
+        if (!UploadConstants.RESUME_EXT.contains(fileType.toLowerCase())) {
+            throw new BizException(ErrorCode.FILE_TYPE_UNSUPPORTED, "不支持的文件类型：" + fileType);
+        }
+        return new ParsableFile(file, fileType);
+    }
+
+    private ResumeParseData executeAiParse(Long resumeId, SysFile file, String fileType, String targetPosition) {
+        return aiServiceClient.parseResume(new ResumeParseRequest(
+                String.valueOf(SecurityUtils.getUserId()),
+                String.valueOf(resumeId),
+                fileService.downloadUrl(file),
+                fileType,
+                targetPosition));
     }
 
     @Override

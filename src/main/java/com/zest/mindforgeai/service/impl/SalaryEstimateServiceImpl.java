@@ -123,13 +123,36 @@ public class SalaryEstimateServiceImpl
         // ① 先看缓存 —— 同参数 7 天内不重复调模型
         SalaryEstimate cached = findFresh(userId, requestKey);
         if (cached != null) {
-            log.info("薪酬估算命中缓存 userId={} city={} position={} years={}",
+            log.info("[method=estimate] 薪酬估算命中缓存 userId={} city={} position={} years={}",
                     userId, dto.getCity(), dto.getPosition(), dto.getYearsOfExperience());
             return toVO(cached, true);
         }
 
         // ② 调模型（不占数据库事务）
-        SalaryEstimateData data = aiClient.estimateSalary(new SalaryEstimateRequest(
+        SalaryEstimateData data = aiClient.estimateSalary(buildModelRequest(userId, dto));
+
+        // ③ 结果自检与置信度钳制
+        double[] monthly = ascendingOrThrow("月薪", data.monthlyP50(), data.monthlyP75(), data.monthlyP90());
+        double[] annual = ascendingOrThrow("年包", data.annualP50(), data.annualP75(), data.annualP90());
+        Integer months = clampMonths(data.monthsPerYear());
+        String confidence = clampConfidence(data.confidence(), dto);
+
+        SalaryEstimate entity = buildSalaryEstimateEntity(userId, requestKey, dto, data,
+                monthly, annual, months, confidence);
+
+        // ④ 落库并记录审计
+        transactionTemplate.executeWithoutResult(tx -> save(entity));
+
+        log.info("[method=estimate] 薪酬估算完成 userId={} city={} position={} years={} confidence={} 月薪 {}/{}/{}",
+                userId, dto.getCity(), dto.getPosition(), dto.getYearsOfExperience(),
+                confidence, monthly[0], monthly[1], monthly[2]);
+
+        recordEstimateAudit(entity, confidence);
+        return toVO(entity, false);
+    }
+
+    private SalaryEstimateRequest buildModelRequest(Long userId, SalaryEstimateDTO dto) {
+        return new SalaryEstimateRequest(
                 String.valueOf(userId),
                 dto.getCity().trim(),
                 dto.getPosition().trim(),
@@ -137,17 +160,13 @@ public class SalaryEstimateServiceImpl
                 trimToNull(dto.getEducation()),
                 trimToNull(dto.getCompanyType()),
                 cleanSkills(dto.getSkills()),
-                dto.getCurrentAnnualSalary()));
+                dto.getCurrentAnnualSalary());
+    }
 
-        // ③ 结果自检：三个分位必须齐、必须递增；月数必须在合理区间
-        double[] monthly = ascendingOrThrow("月薪", data.monthlyP50(), data.monthlyP75(), data.monthlyP90());
-        double[] annual = ascendingOrThrow("年包", data.annualP50(), data.annualP75(), data.annualP90());
-        Integer months = clampMonths(data.monthsPerYear());
-
-        // ④ 置信度按规则钳制 —— 不直接采信模型自评
-        String confidence = clampConfidence(data.confidence(), dto);
-
-        SalaryEstimate entity = new SalaryEstimate()
+    private SalaryEstimate buildSalaryEstimateEntity(Long userId, String requestKey, SalaryEstimateDTO dto,
+                                                     SalaryEstimateData data, double[] monthly, double[] annual,
+                                                     Integer months, String confidence) {
+        return new SalaryEstimate()
                 .setUserId(userId)
                 .setRequestKey(requestKey)
                 .setCity(dto.getCity().trim())
@@ -167,18 +186,11 @@ public class SalaryEstimateServiceImpl
                 .setConfidence(confidence)
                 .setBasisJson(toJson(data.basis()))
                 .setFactorsJson(toJson(data.factors()))
-                // ★ 固定文案，不用模型给的
                 .setCaveat(CAVEAT)
                 .setCreatedAt(LocalDateTime.now());
+    }
 
-        // ⑤ 落库（单表单行，但仍走事务模板 —— 与项目里「AI 之后落库」的写法保持一致）
-        transactionTemplate.executeWithoutResult(tx -> save(entity));
-
-        log.info("薪酬估算完成 userId={} city={} position={} years={} confidence={}（模型给 {}）"
-                        + " 月薪 {}/{}/{}",
-                userId, dto.getCity(), dto.getPosition(), dto.getYearsOfExperience(),
-                confidence, data.confidence(), monthly[0], monthly[1], monthly[2]);
-
+    private void recordEstimateAudit(SalaryEstimate entity, String confidence) {
         Map<String, Object> detail = new LinkedHashMap<>();
         detail.put("city", entity.getCity());
         detail.put("position", entity.getPosition());
@@ -186,8 +198,6 @@ public class SalaryEstimateServiceImpl
         detail.put("confidence", confidence);
         auditService.recordSuccess(AuditConstants.ACTION_SALARY_ESTIMATE,
                 AuditConstants.RESOURCE_SALARY_ESTIMATE, String.valueOf(entity.getId()), detail);
-
-        return toVO(entity, false);
     }
 
     @Override

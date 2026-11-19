@@ -76,15 +76,29 @@ public class VerificationCodeServiceImpl implements VerificationCodeService {
     public void send(String channel, String target, String scene) {
         VerificationCodeSender sender = requireSender(channel);
         target = normalize(channel, target);
+        validateTargetFormat(channel, target);
 
-        // 邮箱格式在服务端也要校验一遍：DTO 里只做了「非空 + 长度」，
-        // 而格式错了会让 SMTP 报一个很难看懂的错误（553 / 501）
+        String cooldownKey = acquireRateLimits(channel, target);
+        String code = generateCode();
+        String codeKey = storeCodeInRedis(channel, scene, target, code);
+
+        if (isUnregisteredPasswordReset(scene, target)) {
+            log.info("[method=send] 找回密码：邮箱未注册，跳过发信（不暴露注册状态）scene={} target={}",
+                    scene, maskTarget(channel, target));
+            return;
+        }
+
+        deliverCode(sender, channel, scene, target, code, codeKey, cooldownKey);
+    }
+
+    private void validateTargetFormat(String channel, String target) {
         if (VerificationConstants.CHANNEL_EMAIL.equals(channel)
                 && !EMAIL_PATTERN.matcher(target).matches()) {
             throw new BizException(ErrorCode.PARAM_INVALID, "邮箱格式不正确");
         }
+    }
 
-        // ① 冷却：SETNX 成功才放行。不用「先 GET 再 SET」—— 两步之间并发能穿过去
+    private String acquireRateLimits(String channel, String target) {
         String cooldownKey = VerificationConstants.cooldownKey(channel, target);
         Boolean acquired = redis.opsForValue().setIfAbsent(
                 cooldownKey, "1", Duration.ofSeconds(properties.getCooldownSeconds()));
@@ -93,44 +107,31 @@ public class VerificationCodeServiceImpl implements VerificationCodeService {
                     "请 " + properties.getCooldownSeconds() + " 秒后再试");
         }
 
-        // ② 每日上限
         if (!consumeDailyQuota(channel, target)) {
-            // 已经用完了，把冷却也放掉 —— 否则用户等 60 秒后重试还是失败，体验莫名其妙
             redis.delete(cooldownKey);
             throw new BizException(ErrorCode.VERIFICATION_TOO_FREQUENT,
                     "今天获取验证码的次数已达上限");
         }
+        return cooldownKey;
+    }
 
-        // ③ 生成并存码。
-        //    ⚠️ 不管是发还是不发，这一步都要走 —— 两条路的耗时只差最后那一下 SMTP，
-        //       差别越小，越难靠响应时间猜出「这个邮箱有没有注册」。
-        String code = generateCode();
+    private String storeCodeInRedis(String channel, String scene, String target, String code) {
         String codeKey = VerificationConstants.codeKey(channel, scene, target);
         Map<String, String> value = new HashMap<>();
         value.put(FIELD_CODE, code);
         value.put(FIELD_ATTEMPTS, "0");
         redis.opsForHash().putAll(codeKey, value);
         redis.expire(codeKey, Duration.ofMinutes(properties.getTtlMinutes()));
+        return codeKey;
+    }
 
-        // ④ 找回密码：邮箱没注册过就【不发信，但照样返回成功】。
-        //
-        // ★ 这是一个刻意的权衡，两边都不满意、但都比「随便挑一边」好：
-        //   a) 如果发 —— 谁都能用我们的服务器给任意地址发信（每地址每天 10 封），
-        //      等于免费邮件炸弹。发信域名是我们的，被反垃圾组织拉黑之后，
-        //      真正该收到的验证码也发不出去了。
-        //   b) 如果不发但返回失败 —— 这个公开接口就成了「某个邮箱注册过没有」的探测器。
-        //
-        //   所以现在的做法是：不发的效果是「用户收不到信，但接口看不出区别」。
-        //   ⚠️ 注册场景刻意不做这个判断 —— 新注册的邮箱本来就没可能是已注册账号，
-        //      拦了会让用户永远收不到注册码。
-        if (VerificationConstants.SCENE_RESET_PASSWORD.equals(scene)
-                && userMapper.countByEmailActive(target) == 0) {
-            log.info("找回密码：邮箱未注册，跳过发信（不暴露注册状态）scene={} target={}",
-                    scene, maskTarget(channel, target));
-            return;
-        }
+    private boolean isUnregisteredPasswordReset(String scene, String target) {
+        return VerificationConstants.SCENE_RESET_PASSWORD.equals(scene)
+                && userMapper.countByEmailActive(target) == 0;
+    }
 
-        // ⑤ 发出去。失败要把码和冷却一起撤掉 —— 否则用户既收不到信、又被锁 60 秒
+    private void deliverCode(VerificationCodeSender sender, String channel, String scene,
+                             String target, String code, String codeKey, String cooldownKey) {
         try {
             sender.send(target, code, scene);
         } catch (RuntimeException e) {
@@ -139,7 +140,7 @@ public class VerificationCodeServiceImpl implements VerificationCodeService {
             throw e;
         }
 
-        log.info("验证码已下发 channel={} scene={} target={}（有效期 {} 分钟）",
+        log.info("[method=send] 验证码已下发 channel={} scene={} target={}（有效期 {} 分钟）",
                 channel, scene, maskTarget(channel, target), properties.getTtlMinutes());
     }
 
