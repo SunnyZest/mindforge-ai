@@ -22,12 +22,12 @@ public class UserUpdateDTO {
     private String nickname;
 
     @Schema(description = "邮箱")
-    @Pattern(regexp = "^$|^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,64}$", message = "邮箱格式不正确")
+    @Pattern(regexp = "^\\s*$|^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,64}$", message = "邮箱格式不正确")
     @Size(max = 64, message = "邮箱最长 64 个字符")
     private String email;
 
     @Schema(description = "手机号")
-    @Pattern(regexp = "^$|^1[3-9]\\d{9}$", message = "手机号格式不正确")
+    @Pattern(regexp = "^\\s*$|^1[3-9]\\d{9}$", message = "手机号格式不正确")
     @Size(max = 16, message = "手机号最长 16 个字符")
     private String phone;
 

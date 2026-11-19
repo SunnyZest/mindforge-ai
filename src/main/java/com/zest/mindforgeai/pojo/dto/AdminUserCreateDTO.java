@@ -25,7 +25,7 @@ public class AdminUserCreateDTO {
     private String username;
 
     @Schema(description = "邮箱", example = "test@example.com")
-    @Pattern(regexp = "^$|^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,64}$", message = "邮箱格式不正确")
+    @Pattern(regexp = "^\\s*$|^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,64}$", message = "邮箱格式不正确")
     @Size(max = 64, message = "邮箱最长 64 个字符")
     private String email;
 

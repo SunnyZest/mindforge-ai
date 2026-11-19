@@ -96,4 +96,20 @@ class DtoValidationTest {
         dto.setPassword("12345");
         assertThat(validator.validate(dto)).anyMatch(v -> v.getPropertyPath().toString().equals("password"));
     }
+
+    @Test
+    @DisplayName("UserUpdateDTO: 允许空白字符串（用于归一化为 null 清空字段）")
+    void testUserUpdateDTOBlankPhoneAndEmail() {
+        UserUpdateDTO dto = new UserUpdateDTO();
+        dto.setPhone("   ");
+        dto.setEmail("   ");
+        assertThat(validator.validate(dto)).isEmpty();
+
+        dto.setPhone("13800000001");
+        dto.setEmail("valid@example.com");
+        assertThat(validator.validate(dto)).isEmpty();
+
+        dto.setPhone("12345");
+        assertThat(validator.validate(dto)).anyMatch(v -> v.getPropertyPath().toString().equals("phone"));
+    }
 }
