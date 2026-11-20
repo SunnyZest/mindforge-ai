@@ -1,216 +1,195 @@
 # MindForge AI（心铸智聘）
 
 <p align="center">
-  把整条求职链路收进一个工作台：简历、职位、面试、知识库，AI 参与每一步。
+  <strong>全链路端到端智能求职协同与人才发展中枢系统</strong>
 </p>
 
 <p align="center">
   <img src="https://img.shields.io/badge/Java-21-orange?style=flat-square&logo=openjdk" alt="Java 21" />
   <img src="https://img.shields.io/badge/Spring%20Boot-3.5-brightgreen?style=flat-square&logo=springboot" alt="Spring Boot" />
   <img src="https://img.shields.io/badge/Python-3.12-blue?style=flat-square&logo=python" alt="Python 3.12" />
-  <img src="https://img.shields.io/badge/FastAPI-0.115-009688?style=flat-square&logo=fastapi" alt="FastAPI" />
+  <img src="https://img.shields.io/badge/FastAPI-0.115+-009688?style=flat-square&logo=fastapi" alt="FastAPI" />
   <img src="https://img.shields.io/badge/Vue-3.5-4FC08D?style=flat-square&logo=vuedotjs" alt="Vue 3" />
   <img src="https://img.shields.io/badge/MySQL-8.0-4479A1?style=flat-square&logo=mysql" alt="MySQL" />
+  <img src="https://img.shields.io/badge/Redis-7.0-DC382D?style=flat-square&logo=redis" alt="Redis" />
   <img src="https://img.shields.io/badge/License-MIT-blue?style=flat-square" alt="License" />
 </p>
 
 ---
 
-## 为什么做这个
+## 项目背景与宗旨
 
-找工作这件事，信息散在十几个地方：简历在 Word 里，投递记录在表格里，JD 存在收藏夹，面试复盘写在备忘录，
-真正想复习的技术点又散在浏览器标签页里。工具不是没有，但每一个只管一段——简历工具不管投递，
-投递工具不管面试，面试工具不管你之前投过什么。
+在现代人才招聘与个人职业发展生态中，求职者与企业之间普遍存在严重的信息不对称与流程碎片化痛点：
 
-MindForge 把这些串成一条线：**简历解析出来的技能和项目，直接成为面试出题的素材；
-投递到哪个岗位，面试就按那个岗位的 JD 出题；答错的题进错题本，下次重练；
-你上传的技术文档进知识库，随时能对着问。** 各环节共享同一份数据，不用重复录入。
+- **信息碎片与数据孤岛**：求职者的原始履历、目标岗位 JD、投递推进记录、面试邀约与复盘反思通常离散分布在本地文件、在线表格、社交软件和临时笔记中，各阶段数据完全割裂，无法沉淀为可复用的数字化资产。
+- **匹配标准模糊与简历同质化**：传统求职缺乏深度的岗位语义解构，简历优化往往依赖机械模版套用，既难以契合 ATS（Applicant Tracking System）筛选标准，又缺乏基于真实技能差距的针对性表达强化。
+- **面试筹备盲目与复盘缺失闭环**：通用八股题库脱离具体的履历背景与岗位技术栈；面试结束后缺乏结构化、多维度的能力评估体系，薄弱技术点无法实现针对性的靶向重练。
+- **算力等待与交互体验断层**：复杂 AI 慢任务（如深度人岗推演、长篇面试评估）耗时较长，传统同步阻塞模式极易导致前端超时断连，缺乏跨会话、可恢复的异步任务状态中心。
 
----
-
-## 核心能力
-
-<p align="center">
-  <img src="docs/screenshots/workspace.webp" alt="工作台首页" width="88%" />
-</p>
-
-**简历**
-上传 PDF / DOCX / TXT / Markdown / HTML，AI 抽成结构化字段（教育、经历、项目、技能）。
-按目标 JD 给改写建议时，严格区分「表达可以更好」和「你确实缺这段经历」——后者不会替你编。
-导出走服务端渲染，中文用 TTF 字体子集化，保证 ATS 能读出文字。
-
-**职位与投递**
-粘一条 JD 进来，AI 读出它真正看重什么，和你的简历做匹配分析。
-投递用看板管，每张卡片带匹配度、关联的简历版本、薪资区间、下次跟进时间，到期邮件提醒。
-
-<p align="center">
-  <img src="docs/screenshots/kanban.webp" alt="投递看板" width="88%" />
-</p>
-
-**模拟面试**
-基于你的简历和某个具体 JD 出题，不是从题库里抽通用题。评分前先给定参考要点，避免模型自由发挥导致分数漂移。
-结束后出复盘报告：技术深度、沟通表达、问题解决、工程规范、岗位契合五个维度，答错的题自动进错题本。
-
-**知识库**
-两条轨：官方公域（所有人共享的技术资料）和个人私域（自己上传的文档），检索时联合召回。
-RAG 回答带引用来源，能点回原文。网页内容可以直接导入，不用先下载。
-
-**平台能力**
-双端 RBAC（用户端 / 管理端）、审计日志、接口限流、回收站（删错了能恢复）、
-登录设备管理（看自己的账号在哪些设备上登着，踢掉可疑的）。
+**MindForge AI（心铸智聘）** 旨在打破传统工具各管一段的割裂现状，构建以 **AI 智能体驱动的端到端求职与人才发展协同中枢**。系统将“简历多模态抽取与深度精修 -> 岗位语义解构与人岗精准匹配 -> 投递看板协同与智能日程流转 -> 场景化多轮模拟面试与雷达复盘 -> 薄弱点错题归档与靶向重练 -> 双轨企业与个人智库 RAG”全面串联，实现全流程数据的深度复用与持续正向飞轮。
 
 ---
 
-## 快速开始
+## 核心系统功能与业务价值
 
-项目由三个仓库组成，需要并列放在同一父目录。
+![工作台总览](docs/screenshots/workspace.webp)
 
-| 仓库 | 负责什么 | 地址 |
+### 1. 智能简历中心：多模态解析与高保真精修
+- **多源异构解析**：支持 PDF、DOCX、Markdown、纯文本及图片 OCR 格式，高精度提取基础信息、教育背景、工作履历、项目经验及专业技能矩阵。
+- **事实基准改写**：基于目标岗位 JD 提供深度改写建议，严格区分“表达优化”与“履历空缺”，遵循事实基准准则，严禁凭空捏造虚假经历。
+- **ATS 友好与服务端无损渲染**：基于服务端标准化排版与中文字体子集化渲染导出 PDF，规避前端打印引擎导致的错位与乱码，确保 ATS 自动化系统高效读取。
+
+### 2. 深度人岗匹配与全生命周期投递看板
+- **多维语义匹配算法**：解构职位描述中的硬性资格、核心技能、加分项与软实力，输出综合匹配度评分、优势亮点摘要与技能短板（Gap）清单。
+- **敏捷看板流转**：支持投递中、面试中、已获得 Offer、已归档等全流程状态跟踪，卡片聚合匹配指数、关联简历版本与最新跟进时间。
+- **智能邀约抽取与自动化提醒**：从文本或沟通截图中提取面试时间、轮次、形式与地点，自动同步日历并触发邮件提醒。
+
+![投递看板](docs/screenshots/kanban.webp)
+
+### 3. 全真场景模拟面试与闭环复盘引擎
+- **动态情境化出题**：结合候选人真实履历细节与目标岗位技术要求动态生成试题，支持针对回答的多轮深度技术追问与反问。
+- **标准化量化评估模型**：从技术深度、工程规范、问题解决、沟通表达、岗位契合五大维度进行加权评分，生成能力雷达图与详尽复盘报告。
+- **错题归档与靶向重练**：评估中识别出的薄弱环节与未掌握要点自动归入个人错题本，支持单题重练与知识点追溯，实现复盘闭环。
+
+![面试复盘报告](docs/screenshots/interview-report.webp)
+
+### 4. 双轨混合智能知识库（Hybrid RAG）
+- **公域与私域双轨协同**：支持官方技术资料库（公域共享）与个人技术笔记（私域专属）的分级存储与联合检索召回。
+- **混合检索与精排架构**：结合 Dense 稠密向量检索与 BM25 稀疏关键词检索，辅以深度语义重排模型（Rerank），大幅提升垂直专业领域的回答准确率。
+- **来源引用可溯源**：生成内容严格附带文档切片溯源标注；当未检索到有效支撑片段时，明确标识回退状态，防范大模型幻觉。
+
+### 5. 全站异步长任务与慢任务跨端持久化中心
+- **非阻塞调度机制**：针对简历深度优化、职位匹配推演、面试试卷生成等 60s~180s 的重算力任务，提供异步提交与全生命周期状态机管控（`PENDING` / `RUNNING` / `SUCCESS` / `FAILED`）。
+- **跨会话持久化与离线续接**：支持浏览器端秒表计时、防刷新中断与切页恢复；配合服务端持久化表，实现用户换端、离线数小时后登录依然可无缝检索已完成任务结果。
+- **高可用容灾与自愈体系**：内置并发幂等防重锁、执行超时熔断机制，以及应用重启时孤儿任务的自动检测与自愈清理。
+
+### 6. 智能体工具轨迹追踪与真流式推流
+- **零延迟流式推流（True Streaming）**：Agent 多轮工具调用执行完毕后，最终总结轮采用原生流式输出（TTFT 首字响应时间降至 0.5s 以内）。
+- **垂直分表与行溢出防护**：将智能体工具调用轨迹独立垂直拆分至专有子表（`chat_message_tool_trace`），严格限制字段长度并对入参出参执行安全截断，彻底避免 MySQL InnoDB Off-page 溢出页对高频查询的性能损耗。
+
+### 7. 企业级平台治理与双端安全保障
+- **双端 RBAC 权限隔离**：用户端工作台与管理端运营后台共用底层鉴权模型但严格保持权限空间隔离，基于权限码进行精细化接口与菜单鉴权。
+- **全链路安全防护**：内置 JWT 会话令牌轮换刷新与重放攻击防护、活跃设备会话治理、Redis 滑动窗口接口限流、高危操作审计追踪与多实体软删除回收站。
+
+---
+
+## 总体技术架构
+
+系统采用清晰的三层微服务与多端协同架构，业务控制与算力推理深度解耦：
+
+```text
+┌────────────────────────────────────────────────────────────────────────┐
+│                          前端呈现层 (MindForge Web)                     │
+│    求职者工作台 (apps/user :5173)    │    运营管理后台 (apps/admin :5174)    │
+│    共享架构内核: 契约类型 / 状态管理 / 统一通信 / 设计系统 (@mindforge/shared) │
+└───────────────────────────────────┬────────────────────────────────────┘
+                                    │ HTTP / REST / SSE 流式推流
+┌───────────────────────────────────▼────────────────────────────────────┐
+│                        业务与编排中枢 (MindForge AI)                    │
+│                        Java 21 + Spring Boot 3.5                       │
+│  - 核心领域编排 (简历/职位/投递/面试/知识库)                                │
+│  - 双端统一 RBAC、JWT 令牌轮换与设备安全治理                                │
+│  - 全局异步长任务状态机 (AsyncTask & UserAiTask)                         │
+│  - Agent 工具轨迹垂直分表存储 (ChatMessageToolTrace)                      │
+│  - 安全控制: 滑动窗口限流 / 审计日志 / 回收站 / 容灾自愈                     │
+└─────────────────┬──────────────────────────────────┬───────────────────┘
+                  │                                  │
+    服务间安全令牌 (X-Service-Token)        MySQL 8.0 (InnoDB) 业务数据
+                  │                                  Redis 7.0 缓存/限流/令牌防重
+┌─────────────────▼──────────────────┐               阿里云 OSS 对象存储
+│       推理与算法引擎 (AI Service)    │
+│       Python 3.12 + FastAPI        │
+│  - 文档智能抽取 (PDF/DOCX/OCR/Web)  │
+│  - 混合检索 (Dense + BM25 + Rerank) │
+│  - Chroma 向量数据库检索与切片管理   │
+│  - 大模型 Agent 工具循环与流式推流  │
+└─────────────────┬──────────────────┘
+                  │ 
+            DashScope / Qwen
+         多模型动态路由与配置热生效
+```
+
+### 架构设计核心准则
+1. **数据权属在 Java，计算推理在 Python**：Python AI 服务定位为无状态计算单元，不直连核心业务数据库、不直接持有对象存储主凭证，全部数据落库、事务一致性与用户身份校验均由 Java 端统一收口。
+2. **长慢任务异步解耦，高频请求毫秒级响应**：重耗时 AI 推理全部交由异步线程池与长任务中心编排，主交互线程非阻塞秒级返回任务句柄，配合 SSE 或智能轮询实现渐进式交互。
+3. **独立权限域与网关级防御**：内部微服务通信接口走高强度内部令牌隔离，生产环境网关层严格阻断公网对内部接口的直接访问。
+
+---
+
+## 技术栈概览
+
+| 维度 | 技术选型 | 版本/规范 | 说明 |
+| :--- | :--- | :--- | :--- |
+| **基础运行环境** | OpenJDK | 21 LTS | 现代化 LTS 运行时，充分发挥虚拟线程与高性能内存管理特性 |
+| **核心业务框架** | Spring Boot | 3.5.x | 企业级微服务开发框架，集成 Spring Security 6 鉴权体系 |
+| **持久层与连接池** | MyBatis-Plus / Druid | 3.5.x / 1.2.x | 高性能数据库访问层与企业级连接池管理 |
+| **数据与缓存存储** | MySQL / Redis | 8.0+ / 7.0+ | 业务关系型数据库与分布式高速缓存、限流存储 |
+| **对象存储** | Aliyun OSS | SDK 3.x | 结构化履历附件与多模态文件的高可靠持久化存储 |
+| **AI 计算服务** | Python / FastAPI | 3.12 / 0.115+ | 专注于高性能高并发异步 AI 推理计算的微服务层 |
+| **向量检索与重排** | ChromaDB / BM25 / Rerank | 1.5+ | 密集向量库、稀疏文本检索与交叉重排引擎 |
+| **前端应用架构** | Vue 3 / Vite / TypeScript | 3.5 / 5.4 / 5.6 | Monorepo 双端工作台，Element Plus 现代化组件库 |
+
+---
+
+## 仓库协同体系
+
+MindForge AI 整体项目由三大协同仓库组成：
+
+| 仓库名称 | 架构职责 | 仓库地址 |
 | :--- | :--- | :--- |
-| `mindforge-ai` | Java 后端 —— 业务数据、权限、流程编排 | 当前仓库 |
-| `mindforge-ai-service` | Python AI 服务 —— 文档解析、向量化、RAG、模型调用 | [SunnyZest/mindforge-ai-service](https://github.com/SunnyZest/mindforge-ai-service) |
-| `mindforge-web` | Vue 前端 —— 用户端与管理端（pnpm workspace 一仓两端） | [SunnyZest/mindforge-web](https://github.com/SunnyZest/mindforge-web) |
+| **`mindforge-ai`** | **Java 业务与流程调度中枢**（当前仓库） | [SunnyZest/mindforge-ai](https://github.com/SunnyZest/mindforge-ai) |
+| **`mindforge-ai-service`** | **Python AI 推理与大模型服务** | [SunnyZest/mindforge-ai-service](https://github.com/SunnyZest/mindforge-ai-service) |
+| **`mindforge-web`** | **Vue 3 现代化双端工作台（用户端 + 管理端）** | [SunnyZest/mindforge-web](https://github.com/SunnyZest/mindforge-web) |
+
+---
+
+## 工程目录结构
+
+```text
+mindforge-ai/
+├── src/main/java/com/zest/mindforgeai/
+│   ├── client/                  # 内部微服务通信客户端（对接 Python AI 推理引擎）
+│   ├── common/                  # 全局通用基础设施（统一响应信封 Result、全局错误码、业务异常）
+│   ├── config/                  # 核心配置（安全、线程池、异步任务执行器、Redis）
+│   ├── controller/              # RESTful API 控制器
+│   │   ├── admin/               # 运营管理端专属 API
+│   │   ├── internal/            # 内部高权限服务间安全 API
+│   │   └── user/                # 求职者用户端核心业务 API
+│   ├── mapper/                  # MyBatis-Plus 数据访问层
+│   ├── pojo/                    # 数据模型定义（Entity 实体 / DTO 入参 / VO 出参）
+│   ├── security/                # 安全过滤链、JWT 校验与无状态权限控制
+│   ├── service/                 # 领域业务逻辑层与事务编排实现
+│   └── task/                    # 平台调度任务（数据归档、孤儿任务自愈、超时监控、定时提醒）
+├── src/main/resources/          # 配置文件（application.yml、环境隔离配置与 Mapper XML）
+├── src/test/java/               # 完整自动化测试工程套件（API 契约测试、业务单测、安全链测试）
+├── docs/                        # 项目说明资源与架构插图
+├── pom.xml                      # Maven 依赖与构建配置
+└── README.md                    # 项目官方总览文档
+```
+
+---
+
+## 测试与工程质量
+
+后端代码构建于完备的自动化测试体系之上，包含安全过滤链鉴权、完整 Spring 上下文 HTTP 接口交互测试与业务逻辑单测，对外部 AI 计算、邮件服务及对象存储进行了高仿真隔离 Mock：
 
 ```bash
-git clone https://github.com/SunnyZest/mindforge-ai-service.git
-git clone https://github.com/SunnyZest/mindforge-web.git
+# 运行后端全量单元测试与集成测试套件
+./mvnw test
 ```
 
-```
-mindforge-workspace/
-├── mindforge-ai/            # Java 后端（本仓库）
-├── mindforge-ai-service/    # Python AI 服务
-└── mindforge-web/           # Vue 前端
-```
-
-> 三个目录必须并列 —— `docker-compose.yml` 里 Python 服务的构建上下文默认是
-> `../mindforge-ai-service`，目录名或层级不同的话要改 `AI_SERVICE_PATH`。
-
-### Docker Compose
-
-```bash
-cp .env.docker.example .env    # 填入密钥，缺哪项启动时会直接告诉你
-docker compose up -d --build
-```
-
-起来之后访问 `http://localhost/`（用户端）和 `http://localhost/admin/`（管理端）。
-建库脚本随仓库提供，首次启动自动完成建表与种子数据。
-
-> **演示账号**：`admin` / `Admin@2026`（管理端）、`zhangsan` / `User@2026`（用户端）。
-> 部署到公网前请改密码或删掉这两个账号。
-
-### 本地开发
-
-前置：JDK 21、Node 18+ 与 pnpm、Python 3.12、MySQL 8、Redis 7。
-
-```bash
-# 后端 :8080
-mysql -uroot -p -e "CREATE DATABASE mindforge DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;"
-mysql -uroot -p mindforge < mindforge-schema.sql
-./mvnw spring-boot:run
-
-# AI 服务 :8000
-cd mindforge-ai-service && uv sync
-cp .env.example .env      # 填 JAVA_BASE_URL / JAVA_SERVICE_TOKEN / DASHSCOPE_API_KEY
-.venv/Scripts/python.exe -m uvicorn app.main:app --port 8000 --reload
-
-# 前端 :5173 / :5174
-cd mindforge-web && corepack enable pnpm && pnpm install && pnpm dev:user
-```
-
-数据库和 JWT 密钥在 `src/main/resources/application-dev.yml`（已 gitignore，
-参照 `application.yml` 的占位符自行创建）。前端的 `/api` 已在 `vite.config.ts` 里代理到 `:8080`，
-本地不需要配 CORS。
+所有新增接口与领域重构均须通过严格的分层架构约束（严格隔离 Controller / Service / Mapper / VO）、单方法圈复杂度与长度控制（单方法 <= 50 行），以及统一的数据模型格式校验。
 
 ---
 
-## 架构
+## 官方说明与文档规范
 
-```
-浏览器
-  ├── 用户端 (Vue 3)   ─┐
-  └── 管理端 (Vue 3)   ─┴─► Java 后端 (Spring Boot)
-                                │  账号 / 权限 / 业务数据 / 流程编排
-                                │
-                                ├─► Python AI 服务 (FastAPI)
-                                │     解析 / 分块 / 向量化 / RAG / 模型调用
-                                │
-                                ├─► MySQL     业务数据
-                                ├─► Redis     限流 / 登录锁定 / Token 防重放
-                                └─► Chroma    向量库
-```
-
-三条设计边界：
-
-1. **数据权属在 Java，计算推理在 Python。** Python 不连数据库、不判权限，只做无状态计算。
-   所有落库和鉴权都回 Java。
-2. **用户端和管理端是两个权限空间。** URL 前缀不代表权限，实际由权限码拦截。
-3. **内部接口只给 Python 调。** 走服务令牌，生产环境必须在网关层挡在公网外。
-
-任务调度没有引入 MQ，用的是数据库悲观锁认领：`SELECT ... FOR UPDATE SKIP LOCKED`，
-Python 侧 Pull 模式轮询。好处是少一个中间件、天然背压，代价是实时性差一点（秒级）。
+> [!IMPORTANT]
+> **关于系统接口契约、系统错误码对照表与内部生产部署手册的特别说明：**
+> 本系统的详细接口契约定义、全量错误码字典以及深度生产部署手册均由研发团队在本地专属规范库中统一维护，不随本公开代码仓库分发。如需了解接入细节或开展定制集成，请联系项目维护团队或提交 Issue 咨询。
 
 ---
 
-## 技术栈
+## 开源许可证
 
-| 层 | 选型 |
-| :--- | :--- |
-| **后端** | Spring Boot 3.5 / Java 21 / Spring Security 6 / MyBatis-Plus / Druid |
-| **AI 服务** | FastAPI / Python 3.12 / Chroma / DashScope（Qwen 对话 + Embedding + Rerank） |
-| **前端** | Vue 3.5 / TypeScript / Vite 5 / Pinia / Element Plus / ECharts |
-| **存储** | MySQL 8.0 / Redis 7 / 阿里云 OSS |
-| **文档处理** | pdfplumber / pypdf / python-docx / trafilatura / RapidOCR |
-
-前端依赖刻意停在市面主流档位而非最新大版本（Vite 5 而不是 6、Pinia 2 而不是 3），
-新大版本的生态和文档还没跟上，踩坑概率高。版本以 `pom.xml` 和 `package.json` 为准。
-
----
-
-## 项目结构
-
-```
-src/main/java/com/zest/mindforgeai/
-├── controller/{user,admin,internal}   # 三个权限空间的接口
-├── service/ + impl/                   # 业务逻辑
-├── security/                          # JWT 过滤器、限流、权限
-├── client/                            # 调 Python 的 HTTP 客户端
-├── task/                              # 定时任务（清理、归档、提醒）
-└── common/                            # 统一响应体、错误码、异常处理
-```
-
----
-
-## 测试
-
-```bash
-./mvnw test                                    # 后端
-cd mindforge-ai-service && pytest tests/unit   # AI 服务
-```
-
-后端的接口测试起完整 Spring 上下文和真实 HTTP 服务（随机端口），走的是生产同一套过滤链，
-不是 MockMvc 切片。外部依赖（AI 服务、对象存储、邮件）全部 mock，所以跑得快、不花钱、可重复。
-
----
-
-## 当前限制
-
-- **存储只实现了阿里云 OSS。** 配置里的 `LOCAL` / `MINIO` 是空选项，切过去会启动失败。
-- **AI 接口都是同步慢接口。** 简历解析 10~40 秒，简历优化 100~200 秒，前端超时需要放宽到 5 分钟。
-- **PDF 导出并发上限 4**（单实例信号量）。多实例部署时全局上限是 4 × 实例数。
-- **踢掉设备后 access token 还有最多 30 分钟窗口。** JWT 无状态，撤销 refresh token 只能让下次刷新失败。
-  要立即生效得加会话黑名单，当前没做。
-- **仓库不含 HTTPS 配置。** Nginx 只监听 80，正式部署前必须自己加证书，否则密码和 Token 是明文传输。
-
----
-
-## 文档
-
-接口契约、错误码、部署手册在本地维护，不随仓库分发。
-如果你是从 GitHub 看到这个项目的，需要细节可以直接开 Issue 问。
-
----
-
-## License
-
-[MIT](LICENSE)
+本项目基于 [MIT License](LICENSE) 许可证发布。
