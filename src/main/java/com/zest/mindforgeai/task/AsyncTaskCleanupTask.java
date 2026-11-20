@@ -3,7 +3,9 @@ package com.zest.mindforgeai.task;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.zest.mindforgeai.common.constant.AsyncTaskStatus;
 import com.zest.mindforgeai.mapper.SysAsyncTaskMapper;
+import com.zest.mindforgeai.mapper.UserAiTaskMapper;
 import com.zest.mindforgeai.pojo.entity.SysAsyncTask;
+import com.zest.mindforgeai.pojo.entity.UserAiTask;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
@@ -28,9 +30,11 @@ public class AsyncTaskCleanupTask {
     private static final int TIMEOUT_MINUTES = 15;
 
     private final SysAsyncTaskMapper taskMapper;
+    private final UserAiTaskMapper userTaskMapper;
 
-    public AsyncTaskCleanupTask(SysAsyncTaskMapper taskMapper) {
+    public AsyncTaskCleanupTask(SysAsyncTaskMapper taskMapper, UserAiTaskMapper userTaskMapper) {
         this.taskMapper = taskMapper;
+        this.userTaskMapper = userTaskMapper;
     }
 
     /**
@@ -44,8 +48,15 @@ public class AsyncTaskCleanupTask {
                     .set(SysAsyncTask::getStatus, AsyncTaskStatus.FAILED)
                     .set(SysAsyncTask::getErrorMsg, "服务重启中断，任务已自动终止，请重新提交")
                     .set(SysAsyncTask::getUpdatedAt, LocalDateTime.now()));
-            if (updated > 0) {
-                log.info("[method=recoverOrphanTasksOnStartup] 发现并自愈重启遗留的孤儿任务 {} 条", updated);
+
+            int userUpdated = userTaskMapper.update(null, Wrappers.<UserAiTask>lambdaUpdate()
+                    .eq(UserAiTask::getStatus, "RUNNING")
+                    .set(UserAiTask::getStatus, "FAILED")
+                    .set(UserAiTask::getErrorMessage, "服务重启中断，任务已自动终止，请重新提交")
+                    .set(UserAiTask::getFinishedAt, LocalDateTime.now()));
+
+            if (updated > 0 || userUpdated > 0) {
+                log.info("[method=recoverOrphanTasksOnStartup] 发现并自愈重启遗留的孤儿任务 sys={} user={}", updated, userUpdated);
             }
         } catch (Exception e) {
             log.warn("[method=recoverOrphanTasksOnStartup] 启动自愈孤儿任务异常", e);
@@ -65,8 +76,16 @@ public class AsyncTaskCleanupTask {
                     .set(SysAsyncTask::getStatus, AsyncTaskStatus.FAILED)
                     .set(SysAsyncTask::getErrorMsg, "任务执行超时已自动终止，请重新发起")
                     .set(SysAsyncTask::getUpdatedAt, LocalDateTime.now()));
-            if (updated > 0) {
-                log.warn("[method=cleanupTimedOutTasks] 巡检清理超时慢任务 {} 条", updated);
+
+            int userUpdated = userTaskMapper.update(null, Wrappers.<UserAiTask>lambdaUpdate()
+                    .eq(UserAiTask::getStatus, "RUNNING")
+                    .lt(UserAiTask::getCreatedAt, threshold)
+                    .set(UserAiTask::getStatus, "FAILED")
+                    .set(UserAiTask::getErrorMessage, "任务执行超时已自动终止，请重新发起")
+                    .set(UserAiTask::getFinishedAt, LocalDateTime.now()));
+
+            if (updated > 0 || userUpdated > 0) {
+                log.warn("[method=cleanupTimedOutTasks] 巡检清理超时慢任务 sys={} user={}", updated, userUpdated);
             }
         } catch (Exception e) {
             log.error("[method=cleanupTimedOutTasks] 巡检清理超时慢任务失败", e);

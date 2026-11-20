@@ -24,6 +24,7 @@ import com.zest.mindforgeai.pojo.vo.TaskSubmitResultVO;
 import com.zest.mindforgeai.service.AsyncTaskBroadcaster;
 import com.zest.mindforgeai.service.AsyncTaskExecutionService;
 import com.zest.mindforgeai.service.AsyncTaskService;
+import com.zest.mindforgeai.service.UserAiTaskService;
 import com.zest.mindforgeai.utils.SecurityUtils;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.redis.core.StringRedisTemplate;
@@ -66,6 +67,7 @@ public class AsyncTaskServiceImpl implements AsyncTaskService {
     private final JobMapper jobMapper;
     private final InterviewMapper interviewMapper;
     private final StringRedisTemplate redis;
+    private final UserAiTaskService userAiTaskService;
 
     public AsyncTaskServiceImpl(SysAsyncTaskMapper taskMapper,
                                 AsyncTaskExecutionService asyncExecutionService,
@@ -74,7 +76,8 @@ public class AsyncTaskServiceImpl implements AsyncTaskService {
                                 ResumeMapper resumeMapper,
                                 JobMapper jobMapper,
                                 InterviewMapper interviewMapper,
-                                StringRedisTemplate redis) {
+                                StringRedisTemplate redis,
+                                UserAiTaskService userAiTaskService) {
         this.taskMapper = taskMapper;
         this.asyncExecutionService = asyncExecutionService;
         this.broadcaster = broadcaster;
@@ -83,6 +86,7 @@ public class AsyncTaskServiceImpl implements AsyncTaskService {
         this.jobMapper = jobMapper;
         this.interviewMapper = interviewMapper;
         this.redis = redis;
+        this.userAiTaskService = userAiTaskService;
     }
 
     @Override
@@ -227,6 +231,7 @@ public class AsyncTaskServiceImpl implements AsyncTaskService {
                 .setProgress(task.getProgress())
                 .setErrorMsg("用户主动取消任务"));
         broadcaster.complete(taskId);
+        syncUserAiTaskCancel(taskId, task);
         log.info("[method=cancelTask] 用户成功取消任务 userId={} taskId={}", userId, taskId);
         return buildStatusVO(task);
     }
@@ -388,6 +393,29 @@ public class AsyncTaskServiceImpl implements AsyncTaskService {
         task.setErrorMsg("任务执行超时已终止，请重新发起");
         task.setUpdatedAt(LocalDateTime.now());
         taskMapper.updateById(task);
+        syncUserAiTaskTimeout(task);
+    }
+
+    private void syncUserAiTaskCancel(String taskId, SysAsyncTask task) {
+        try {
+            int elapsed = task.getCreatedAt() != null
+                    ? (int) Duration.between(task.getCreatedAt(), LocalDateTime.now()).toSeconds()
+                    : 0;
+            userAiTaskService.recordTaskFailure(taskId, "用户主动取消任务", elapsed);
+        } catch (Exception e) {
+            log.warn("[method=syncUserAiTaskCancel] 同步慢任务取消失败状态异常 taskId={}", taskId, e);
+        }
+    }
+
+    private void syncUserAiTaskTimeout(SysAsyncTask task) {
+        try {
+            int elapsed = task.getCreatedAt() != null
+                    ? (int) Duration.between(task.getCreatedAt(), LocalDateTime.now()).toSeconds()
+                    : 0;
+            userAiTaskService.recordTaskFailure(task.getId(), "任务执行超时已终止，请重新发起", elapsed);
+        } catch (Exception e) {
+            log.warn("[method=syncUserAiTaskTimeout] 同步慢任务超时失败状态异常 taskId={}", task.getId(), e);
+        }
     }
 
     private void sendTerminalEvent(SseEmitter emitter, SysAsyncTask task) {

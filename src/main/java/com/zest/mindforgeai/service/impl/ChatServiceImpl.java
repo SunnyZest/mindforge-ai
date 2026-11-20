@@ -592,15 +592,15 @@ public class ChatServiceImpl implements ChatService {
             ChatMessageToolTrace entity = new ChatMessageToolTrace();
             entity.setMessageId(messageId);
             String toolName = StringUtils.hasText(trace.getToolName()) ? trace.getToolName() : trace.getName();
-            entity.setToolName(toolName != null ? toolName : "unknown_tool");
-            entity.setDisplayName(trace.getDisplayName());
+            entity.setToolName(truncateSummary(toolName != null ? toolName : "unknown_tool", 64));
+            entity.setDisplayName(truncateSummary(trace.getDisplayName(), 64));
             String status = trace.getStatus();
             if ("error".equalsIgnoreCase(status)) {
                 status = "failed";
             } else if (!StringUtils.hasText(status)) {
                 status = "success";
             }
-            entity.setToolStatus(status);
+            entity.setToolStatus(truncateSummary(status, 20));
 
             String inputStr = trace.getInput();
             if (!StringUtils.hasText(inputStr) && trace.getArguments() != null && !trace.getArguments().isEmpty()) {

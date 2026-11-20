@@ -53,10 +53,11 @@ public class UserAiTaskServiceImpl implements UserAiTaskService {
                 .eq(UserAiTask::getStatus, STATUS_RUNNING)
                 .orderByDesc(UserAiTask::getCreatedAt));
 
+        LocalDateTime threshold = LocalDateTime.now().minusHours(24);
         List<UserAiTask> recentFinished = taskMapper.selectList(Wrappers.<UserAiTask>lambdaQuery()
                 .eq(UserAiTask::getUserId, userId)
                 .in(UserAiTask::getStatus, STATUS_SUCCESS, STATUS_FAILED)
-                .ge(UserAiTask::getCreatedAt, LocalDateTime.now().minusHours(24))
+                .and(w -> w.ge(UserAiTask::getFinishedAt, threshold).or().ge(UserAiTask::getCreatedAt, threshold))
                 .orderByDesc(UserAiTask::getCreatedAt)
                 .last("LIMIT 10"));
 
@@ -129,10 +130,10 @@ public class UserAiTaskServiceImpl implements UserAiTaskService {
         UserAiTask newTask = new UserAiTask()
                 .setId(taskId)
                 .setUserId(userId)
-                .setTaskKey(taskKey)
-                .setTaskType(taskType)
-                .setTitle(title)
-                .setTargetRoute(targetRoute)
+                .setTaskKey(truncate(taskKey, 128))
+                .setTaskType(truncate(taskType, 32))
+                .setTitle(truncate(title, 128))
+                .setTargetRoute(truncate(targetRoute, 255))
                 .setStatus(STATUS_RUNNING)
                 .setElapsedSeconds(0)
                 .setCreatedAt(LocalDateTime.now());
@@ -158,7 +159,7 @@ public class UserAiTaskServiceImpl implements UserAiTaskService {
         taskMapper.update(null, Wrappers.<UserAiTask>lambdaUpdate()
                 .eq(UserAiTask::getId, taskId)
                 .set(UserAiTask::getStatus, STATUS_FAILED)
-                .set(UserAiTask::getErrorMessage, errorMessage)
+                .set(UserAiTask::getErrorMessage, truncate(errorMessage, 500))
                 .set(UserAiTask::getElapsedSeconds, elapsedSeconds)
                 .set(UserAiTask::getFinishedAt, LocalDateTime.now()));
     }
@@ -177,10 +178,10 @@ public class UserAiTaskServiceImpl implements UserAiTaskService {
         return new UserAiTask()
                 .setId(taskId)
                 .setUserId(userId)
-                .setTaskKey(dto.getTaskKey())
-                .setTaskType(dto.getTaskType())
-                .setTitle(dto.getTitle())
-                .setTargetRoute(dto.getTargetRoute())
+                .setTaskKey(truncate(dto.getTaskKey(), 128))
+                .setTaskType(truncate(dto.getTaskType(), 32))
+                .setTitle(truncate(dto.getTitle(), 128))
+                .setTargetRoute(truncate(dto.getTargetRoute(), 255))
                 .setStatus(STATUS_RUNNING)
                 .setElapsedSeconds(elapsed)
                 .setCreatedAt(LocalDateTime.now());
@@ -206,7 +207,15 @@ public class UserAiTaskServiceImpl implements UserAiTaskService {
             }
         }
         if (StringUtils.hasText(dto.getErrorMessage())) {
-            task.setErrorMessage(dto.getErrorMessage());
+            task.setErrorMessage(truncate(dto.getErrorMessage(), 500));
         }
+    }
+
+    private String truncate(String text, int maxLength) {
+        if (!StringUtils.hasText(text)) {
+            return text;
+        }
+        String trimmed = text.trim();
+        return trimmed.length() <= maxLength ? trimmed : trimmed.substring(0, maxLength);
     }
 }
