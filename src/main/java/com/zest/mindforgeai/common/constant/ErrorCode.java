@@ -65,8 +65,10 @@ public enum ErrorCode {
 
     USER_ALREADY_EXISTS(40901, "用户已存在"),
     STATUS_CONFLICT(40902, "资源状态冲突"),
+    DATA_INTEGRITY_VIOLATION(40903, "数据完整性冲突"),
 
     FILE_TOO_LARGE(41301, "文件过大"),
+    MEDIA_TYPE_UNSUPPORTED(41501, "不支持的媒体类型"),
     FILE_TYPE_UNSUPPORTED(42201, "文件类型不支持"),
     TOO_MANY_REQUESTS(42901, "请求过于频繁，请稍后再试"),
     LOGIN_TOO_MANY_ATTEMPTS(42902, "登录失败次数过多，账号已临时锁定"),

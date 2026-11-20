@@ -7,28 +7,38 @@ import com.zest.mindforgeai.common.result.Result;
 import com.zest.mindforgeai.service.AuditService;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
-import lombok.extern.slf4j.Slf4j;
 import jakarta.validation.ConstraintViolation;
 import jakarta.validation.ConstraintViolationException;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.mail.MailException;
 import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.authentication.AccountExpiredException;
 import org.springframework.security.authentication.BadCredentialsException;
+import org.springframework.security.authentication.CredentialsExpiredException;
 import org.springframework.security.authentication.DisabledException;
+import org.springframework.security.authentication.LockedException;
 import org.springframework.util.StringUtils;
 import org.springframework.validation.BindException;
 import org.springframework.validation.FieldError;
-import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.web.HttpMediaTypeNotAcceptableException;
+import org.springframework.web.HttpMediaTypeNotSupportedException;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.bind.MissingRequestHeaderException;
 import org.springframework.web.bind.MissingServletRequestParameterException;
+import org.springframework.web.bind.ServletRequestBindingException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.context.request.async.AsyncRequestNotUsableException;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.multipart.MaxUploadSizeExceededException;
+import org.springframework.web.multipart.MultipartException;
 import org.springframework.web.multipart.support.MissingServletRequestPartException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 
@@ -69,7 +79,7 @@ public class GlobalExceptionHandler {
     }
 
     /**
-     * 业务异常。
+     * 业务异常（包含 BizException 及其所有派生子类，如 ResourceNotFoundException、ParamInvalidException 等）。
      * <p>
      * 错误码前三位即 HTTP 状态码（40301 → 403、40901 → 409、40401 → 404），
      * 据此设置响应状态，与 Security 层的 401 / 403 保持一致；非法状态码兜底成 500。
@@ -80,6 +90,26 @@ public class GlobalExceptionHandler {
         log.warn("业务异常 code={} message={}", e.getCode(), e.getMessage());
         return json(status != null ? status : HttpStatus.INTERNAL_SERVER_ERROR,
                 Result.fail(e.getCode(), e.getMessage()));
+    }
+
+    /**
+     * 非法参数异常（Java 常用断言/校验兜底） → 40001。
+     */
+    @ExceptionHandler(IllegalArgumentException.class)
+    public ResponseEntity<Result<Void>> handleIllegalArgument(IllegalArgumentException e) {
+        log.warn("非法参数异常：{}", e.getMessage());
+        String message = StringUtils.hasText(e.getMessage()) ? e.getMessage() : ErrorCode.PARAM_INVALID.getMessage();
+        return json(HttpStatus.BAD_REQUEST, Result.fail(ErrorCode.PARAM_INVALID, message));
+    }
+
+    /**
+     * 状态冲突异常（前置状态不满足或状态机校验未通过） → 40902。
+     */
+    @ExceptionHandler(IllegalStateException.class)
+    public ResponseEntity<Result<Void>> handleIllegalState(IllegalStateException e) {
+        log.warn("业务状态机异常：{}", e.getMessage());
+        String message = StringUtils.hasText(e.getMessage()) ? e.getMessage() : ErrorCode.STATUS_CONFLICT.getMessage();
+        return json(HttpStatus.CONFLICT, Result.fail(ErrorCode.STATUS_CONFLICT, message));
     }
 
     /**
@@ -99,10 +129,17 @@ public class GlobalExceptionHandler {
     }
 
     /**
+     * 数据库完整性约束异常（外键约束、非空约束、字段超长等除 DuplicateKey 之外的异常） → 40903。
+     */
+    @ExceptionHandler(DataIntegrityViolationException.class)
+    public ResponseEntity<Result<Void>> handleDataIntegrityViolation(DataIntegrityViolationException e) {
+        log.warn("数据库完整性约束冲突：{}", e.getMessage());
+        return json(HttpStatus.CONFLICT,
+                Result.fail(ErrorCode.DATA_INTEGRITY_VIOLATION, "数据完整性约束异常，请检查关联数据是否有效"));
+    }
+
+    /**
      * 账号密码错误 → 40101。
-     * <p>
-     * 这里只记「事件」，不记用户名 —— 用户名、IP、UA 等细节在 sys_audit_log 里，
-     * 用响应里的 traceId 关联（审计记录的 request_id 就是它）。
      */
     @ExceptionHandler(BadCredentialsException.class)
     public ResponseEntity<Result<Void>> handleBadCredentials(BadCredentialsException e) {
@@ -110,18 +147,36 @@ public class GlobalExceptionHandler {
         return json(HttpStatus.UNAUTHORIZED, Result.fail(ErrorCode.UNAUTHORIZED, "用户名或密码错误"));
     }
 
-    /** 账号被禁用 → 40301 */
+    /** 账号被禁用 → 40303 */
     @ExceptionHandler(DisabledException.class)
     public ResponseEntity<Result<Void>> handleDisabled(DisabledException e) {
         log.warn("登录失败：账号已被禁用");
         return json(HttpStatus.FORBIDDEN, Result.fail(ErrorCode.ACCOUNT_DISABLED));
     }
 
+    /** 账号已被临时锁定 → 42902 */
+    @ExceptionHandler(LockedException.class)
+    public ResponseEntity<Result<Void>> handleLocked(LockedException e) {
+        log.warn("登录失败：账号已被临时锁定");
+        return json(HttpStatus.TOO_MANY_REQUESTS, Result.fail(ErrorCode.LOGIN_TOO_MANY_ATTEMPTS));
+    }
+
+    /** 账号已过期 → 40303 */
+    @ExceptionHandler(AccountExpiredException.class)
+    public ResponseEntity<Result<Void>> handleAccountExpired(AccountExpiredException e) {
+        log.warn("登录失败：账号已过期");
+        return json(HttpStatus.FORBIDDEN, Result.fail(ErrorCode.ACCOUNT_DISABLED, "账号已过期，请联系管理员"));
+    }
+
+    /** 凭证已过期 → 40101 */
+    @ExceptionHandler(CredentialsExpiredException.class)
+    public ResponseEntity<Result<Void>> handleCredentialsExpired(CredentialsExpiredException e) {
+        log.warn("登录失败：凭证已过期");
+        return json(HttpStatus.UNAUTHORIZED, Result.fail(ErrorCode.UNAUTHORIZED, "凭证已过期，请重新登录"));
+    }
+
     /**
      * 方法级权限校验失败（{@code @PreAuthorize}）→ 40301。
-     * <p>
-     * 注意：URL 规则（{@code authorizeHttpRequests}）导致的 403 不会走到这里，
-     * 由 {@code JwtAccessDeniedHandler} 处理；两处都记审计。
      */
     @ExceptionHandler(AccessDeniedException.class)
     public ResponseEntity<Result<Void>> handleAccessDenied(AccessDeniedException e, HttpServletRequest request) {
@@ -139,11 +194,6 @@ public class GlobalExceptionHandler {
     /** 参数校验失败（JSON Body） → 40001 */
     @ExceptionHandler(MethodArgumentNotValidException.class)
     public ResponseEntity<Result<Void>> handleValid(MethodArgumentNotValidException e) {
-        // ⚠️ 两个坑：
-        //   1. 不能把 getFieldError() 调两次（判 null 一次、取值一次）—— SpotBugs 报
-        //      NP_NULL_ON_SOME_PATH_FROM_RETURN_VALUE，因为它无法保证两次返回同一个值；
-        //   2. getDefaultMessage() 本身可能为 null（校验注解没写 message 时），
-        //      直接传给 Result.fail 会让响应体里的 message 变成 null。
         FieldError fieldError = e.getBindingResult().getFieldError();
         String detail = fieldError == null ? null : fieldError.getDefaultMessage();
         String message = StringUtils.hasText(detail) ? detail : ErrorCode.PARAM_INVALID.getMessage();
@@ -171,11 +221,24 @@ public class GlobalExceptionHandler {
         return json(HttpStatus.BAD_REQUEST, Result.fail(ErrorCode.PARAM_INVALID, message));
     }
 
+    /** 缺少必需的请求头（@RequestHeader） → 40001 */
+    @ExceptionHandler(MissingRequestHeaderException.class)
+    public ResponseEntity<Result<Void>> handleMissingHeader(MissingRequestHeaderException e) {
+        log.warn("缺少必要请求头：{}", e.getHeaderName());
+        return json(HttpStatus.BAD_REQUEST,
+                Result.fail(ErrorCode.PARAM_INVALID, "缺少必要的请求头：" + e.getHeaderName()));
+    }
+
+    /** 请求参数绑定异常（Cookie、Session 等） → 40001 */
+    @ExceptionHandler(ServletRequestBindingException.class)
+    public ResponseEntity<Result<Void>> handleServletRequestBinding(ServletRequestBindingException e) {
+        log.warn("请求绑定异常：{}", e.getMessage());
+        return json(HttpStatus.BAD_REQUEST,
+                Result.fail(ErrorCode.PARAM_INVALID, "请求参数绑定异常，请检查请求内容"));
+    }
+
     /**
      * 路径不存在 → 404。
-     * <p>
-     * Spring Boot 3.2+ 访问未映射的路径会抛 {@code NoResourceFoundException}，
-     * 若不单独处理会被下面的兜底抓成 500，让前端误判为服务端故障。
      */
     @ExceptionHandler(NoResourceFoundException.class)
     public ResponseEntity<Result<Void>> handleNoResource(NoResourceFoundException e) {
@@ -184,10 +247,6 @@ public class GlobalExceptionHandler {
 
     /**
      * 路径存在但请求方法不对 → 405。
-     * <p>
-     * 典型场景：只实现了 {@code DELETE /documents/{id}}，前端却发 {@code GET /documents/{id}} ——
-     * 路径能匹配上，方法匹配不上，Spring 抛这个异常。
-     * <b>不加这个 handler 会被兜底成 500</b>，前端会以为是服务端故障。
      */
     @ExceptionHandler(HttpRequestMethodNotSupportedException.class)
     public ResponseEntity<Result<Void>> handleMethodNotSupported(HttpRequestMethodNotSupportedException e,
@@ -198,15 +257,44 @@ public class GlobalExceptionHandler {
     }
 
     /**
+     * 请求的 Content-Type 不支持 → 41501。
+     */
+    @ExceptionHandler(HttpMediaTypeNotSupportedException.class)
+    public ResponseEntity<Result<Void>> handleMediaTypeNotSupported(HttpMediaTypeNotSupportedException e) {
+        log.warn("媒体类型不支持：{}", e.getContentType());
+        String msg = e.getContentType() != null
+                ? "不支持的请求格式：" + e.getContentType()
+                : ErrorCode.MEDIA_TYPE_UNSUPPORTED.getMessage();
+        return json(HttpStatus.UNSUPPORTED_MEDIA_TYPE,
+                Result.fail(ErrorCode.MEDIA_TYPE_UNSUPPORTED, msg));
+    }
+
+    /**
+     * 客户端 Accept 无法协商 → 406。
+     */
+    @ExceptionHandler(HttpMediaTypeNotAcceptableException.class)
+    public ResponseEntity<Result<Void>> handleMediaTypeNotAcceptable(HttpMediaTypeNotAcceptableException e) {
+        log.warn("媒体类型不可接受：{}", e.getMessage());
+        return json(HttpStatus.NOT_ACCEPTABLE,
+                Result.fail(ErrorCode.PARAM_INVALID, "无法提供客户端要求的响应格式"));
+    }
+
+    /**
      * 上传文件超过大小上限 → 413。
-     * <p>
-     * 上限配在 {@code spring.servlet.multipart.max-file-size}（当前 50MB）。
-     * 不加这个 handler 会被兜底成 500 —— 而用户看到的应该是一个明确的「文件过大」。
      */
     @ExceptionHandler(MaxUploadSizeExceededException.class)
     public ResponseEntity<Result<Void>> handleMaxUploadSize(MaxUploadSizeExceededException e) {
         log.warn("上传文件超过大小上限：{}", e.getMessage());
         return json(HttpStatus.PAYLOAD_TOO_LARGE, Result.fail(ErrorCode.FILE_TOO_LARGE));
+    }
+
+    /**
+     * Multipart 上传解析异常（除 MaxUploadSizeExceededException 外的解析失败） → 40002。
+     */
+    @ExceptionHandler(MultipartException.class)
+    public ResponseEntity<Result<Void>> handleMultipartException(MultipartException e) {
+        log.warn("文件上传解析异常：{}", e.getMessage());
+        return json(HttpStatus.BAD_REQUEST, Result.fail(ErrorCode.REQUEST_MALFORMED, "文件上传解析失败，请检查请求格式"));
     }
 
     /**
@@ -239,22 +327,16 @@ public class GlobalExceptionHandler {
     }
 
     /**
+     * 邮件发送服务异常 → 50301。
+     */
+    @ExceptionHandler(MailException.class)
+    public ResponseEntity<Result<Void>> handleMailException(MailException e) {
+        log.error("邮件服务发送异常：{}", e.getMessage(), e);
+        return json(HttpStatus.SERVICE_UNAVAILABLE, Result.fail(ErrorCode.EMAIL_SEND_FAILED));
+    }
+
+    /**
      * 客户端在响应写完之前断开了连接 —— <b>这不是服务端的错误</b>，只记 DEBUG。
-     * <p>
-     * 典型场景：调用方等不及先放弃了（curl 的 {@code --max-time} 到了、前端 axios 超时、
-     * 用户直接关掉页面）。此时服务端其实还在正常处理、甚至已经算完了，
-     * 只是往一个已经死掉的连接写响应，{@code ServletOutputStream} 抛 IOException，
-     * Spring 把它包成这个异常。
-     * <p>
-     * ⚠️ <b>刻意返回 {@code void}</b>：连接已经没了，再往响应里写 JSON 只会再抛一次。
-     * <p>
-     * ⚠️ 不加这个 handler 的话，它会被下面的兜底抓成「未处理异常」+ 完整堆栈打 ERROR。
-     * 实测（2026-10-10）：调 AI 优化接口时 curl 提前 20 秒放弃，Java 在两分钟后算完、
-     * 往死连接写 —— 于是日志里多了一条看着像故障的「未处理异常」。
-     * 这类噪音一天能刷出几十条，真正的问题反而被淹没。
-     * <p>
-     * 顺带说明：这正好是「<b>客户端超时必须大于服务端耗时</b>」那条坑的现场证据 ——
-     * 出现这个异常，通常说明调用方的超时配短了。
      */
     @ExceptionHandler(AsyncRequestNotUsableException.class)
     public void handleClientDisconnect(AsyncRequestNotUsableException e,
@@ -264,18 +346,11 @@ public class GlobalExceptionHandler {
     }
 
     /**
-     * 兜底。
+     * 兜底未处理异常。
      * <p>
      * ⚠️ <b>响应一旦提交（committed），就绝不能再写响应体</b>。SSE / 流式接口开始推送后响应即已提交，
-     * 此时客户端断开，容器会把底层的<b>裸 {@code IOException}</b>（"你的主机中的软件中止了一个已建立的连接"）
-     * 直接抛到 MVC —— 它<b>不是</b> {@link #handleClientDisconnect} 认的
-     * {@code AsyncRequestNotUsableException}（两者是兄弟，都继承 {@code IOException}），
-     * 所以会落到这里。若仍按常规返回 {@code Result}，消息转换器找不到能写
-     * {@code text/event-stream} 的转换器，会再抛一次 {@code HttpMessageNotWritableException} ——
-     * 日志里就多一条唬人的 ERROR（其实业务早已正常完成、回答也已落库）。
-     * <p>
-     * 所以先看 {@code response.isCommitted()}：已提交就只记 DEBUG、返回 {@code null}
-     * —— {@code HttpEntityMethodProcessor} 遇到 null 会直接跳过、不写 body。
+     * 此时客户端断开，容器会把底层的裸 IOException 直接抛到 MVC。
+     * 若仍按常规返回 Result，会触发 HttpMessageNotWritableException 二次抛错。
      */
     @ExceptionHandler(Exception.class)
     public ResponseEntity<Result<Void>> handleOther(Exception e, HttpServletRequest request,
