@@ -724,6 +724,28 @@ KEY `idx_user` (`user_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='过期删除数据归档';
 
 
+-- ---------------------------------------------------------------
+-- 全局 AI 异步慢任务表（2026-11-20）
+-- ---------------------------------------------------------------
+DROP TABLE IF EXISTS `sys_async_task`;
+CREATE TABLE `sys_async_task` (
+  `id` VARCHAR(64) NOT NULL COMMENT '任务ID (UUID)',
+  `user_id` BIGINT NOT NULL COMMENT '所属用户ID',
+  `task_type` VARCHAR(32) NOT NULL COMMENT 'RESUME_OPTIMIZE | JOB_MATCH | INTERVIEW_GENERATE | INTERVIEW_REPORT',
+  `biz_id` VARCHAR(64) NOT NULL COMMENT '关联主业务ID (如 resume_id / job_id / interview_id)',
+  `status` VARCHAR(20) NOT NULL DEFAULT 'PENDING' COMMENT 'PENDING | RUNNING | SUCCESS | FAILED',
+  `progress` INT NOT NULL DEFAULT 0 COMMENT '进度百分比 (0-100)',
+  `current_stage` VARCHAR(64) NULL COMMENT '当前阶段标识 (如 PARSE / AUDIT / REWRITE 等)',
+  `result_json` LONGTEXT NULL COMMENT '任务成功时的业务结果 JSON',
+  `error_msg` VARCHAR(500) NULL COMMENT '失败异常信息',
+  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  INDEX `idx_user_biz` (`user_id`, `task_type`, `biz_id`),
+  INDEX `idx_status` (`status`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='全局AI异步慢任务表';
+
+
 DROP TABLE IF EXISTS `sys_agent_tool`;
 CREATE TABLE `sys_agent_tool` (
   `id` bigint NOT NULL,
