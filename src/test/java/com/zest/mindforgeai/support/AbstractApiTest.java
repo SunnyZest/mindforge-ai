@@ -82,13 +82,13 @@ public abstract class AbstractApiTest {
      * 顺序无所谓：本项目所有表都没有外键。
      */
     private static final List<String> BUSINESS_TABLES = List.of(
-            "chat_source", "chat_message", "conversation",
+            "chat_message_tool_trace", "chat_source", "chat_message", "conversation",
             "document_chunk", "document", "knowledge_base",
             "interview_question", "interview_report", "interview",
             "resume_skill", "resume_job_analysis", "salary_estimate", "resume",
             "job_event", "job_skill", "job", "job_offer",
             "sys_file", "sys_audit_log", "sys_alert", "sys_refresh_token", "ai_usage_record",
-            "sys_async_task",
+            "sys_async_task", "user_ai_task",
             // 回收站记录没有 deleted 列（恢复 / 彻底删除后直接物理删），只能物理清
             "recycle_bin",
             // sys_ai_model / sys_prompt 都没有 deleted 列，只能物理删

@@ -349,6 +349,11 @@ public class AiServiceClient {
             return;
         }
 
+        if (!node.has("type") && node.has("content")) {
+            handler.onDelta(node.path("content").asText(""));
+            return;
+        }
+
         String type = node.path("type").asText("");
         switch (type) {
             case "sources" -> handler.onSources(
@@ -375,7 +380,14 @@ public class AiServiceClient {
                     node.path("durationMs").asInt(0),
                     node.path("summary").asText(""),
                     node.path("step").asInt(1));
-            case "delta" -> handler.onDelta(node.path("text").asText(""));
+            case "delta" -> {
+                String deltaText = node.has("text") ? node.path("text").asText("") : node.path("content").asText("");
+                handler.onDelta(deltaText);
+            }
+            case "message" -> {
+                String messageText = node.has("content") ? node.path("content").asText("") : node.path("text").asText("");
+                handler.onDelta(messageText);
+            }
             case "done" -> {
                 List<ToolTraceItem> toolTrace = node.has("toolTrace") && node.get("toolTrace").isArray()
                         ? objectMapper.convertValue(node.get("toolTrace"), new TypeReference<List<ToolTraceItem>>() {

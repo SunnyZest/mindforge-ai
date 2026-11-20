@@ -72,9 +72,42 @@ public final class ChatStreamEvents {
         @Schema(description = "本次增量的文本（可能是半个词、半句话）")
         private String text;
 
+        @Schema(description = "本次增量的内容对齐字段 (对齐前端 EventSource content)")
+        private String content;
+
         public static Delta of(String text) {
             Delta vo = new Delta();
             vo.setText(text);
+            vo.setContent(text);
+            return vo;
+        }
+
+        public void setText(String text) {
+            this.text = text;
+            if (this.content == null) {
+                this.content = text;
+            }
+        }
+
+        public void setContent(String content) {
+            this.content = content;
+            if (this.text == null) {
+                this.text = content;
+            }
+        }
+    }
+
+    /** 逐字片段推流事件（对齐前端 EventSource message 默认事件名：{"content": "逐字片段"}） */
+    @Schema(description = "流式对话-逐字片段推流事件")
+    @Data
+    public static class MessageChunk {
+
+        @Schema(description = "大模型逐字 Token 内容片段")
+        private String content;
+
+        public static MessageChunk of(String content) {
+            MessageChunk vo = new MessageChunk();
+            vo.setContent(content);
             return vo;
         }
     }

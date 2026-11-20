@@ -15,10 +15,12 @@ import com.zest.mindforgeai.common.constant.ErrorCode;
 import com.zest.mindforgeai.common.constant.RecycleResourceType;
 import com.zest.mindforgeai.common.exception.BizException;
 import com.zest.mindforgeai.mapper.ChatMessageMapper;
+import com.zest.mindforgeai.mapper.ChatMessageToolTraceMapper;
 import com.zest.mindforgeai.mapper.ChatSourceMapper;
 import com.zest.mindforgeai.mapper.ConversationMapper;
 import com.zest.mindforgeai.pojo.dto.CreateConversationDTO;
 import com.zest.mindforgeai.pojo.entity.ChatMessage;
+import com.zest.mindforgeai.pojo.entity.ChatMessageToolTrace;
 import com.zest.mindforgeai.pojo.entity.ChatSource;
 import com.zest.mindforgeai.pojo.entity.Conversation;
 import com.zest.mindforgeai.pojo.vo.ChatToolTraceVO;
@@ -66,6 +68,7 @@ public class ConversationServiceImpl extends ServiceImpl<ConversationMapper, Con
             "updatedAt", Conversation::getUpdatedAt);
 
     private final ChatMessageMapper messageMapper;
+    private final ChatMessageToolTraceMapper toolTraceMapper;
     private final ChatSourceMapper sourceMapper;
     private final KnowledgeBaseService knowledgeBaseService;
     private final AuditService auditService;
@@ -73,12 +76,14 @@ public class ConversationServiceImpl extends ServiceImpl<ConversationMapper, Con
     private final ObjectMapper objectMapper;
 
     public ConversationServiceImpl(ChatMessageMapper messageMapper,
+                                   ChatMessageToolTraceMapper toolTraceMapper,
                                    ChatSourceMapper sourceMapper,
                                    KnowledgeBaseService knowledgeBaseService,
                                    AuditService auditService,
                                    RecycleBinService recycleBinService,
                                    ObjectMapper objectMapper) {
         this.messageMapper = messageMapper;
+        this.toolTraceMapper = toolTraceMapper;
         this.sourceMapper = sourceMapper;
         this.knowledgeBaseService = knowledgeBaseService;
         this.auditService = auditService;
@@ -176,6 +181,8 @@ public class ConversationServiceImpl extends ServiceImpl<ConversationMapper, Con
 
         // 助手消息带上引用来源 —— 前端要能点开看原文
         fillSources(vo.getMessages());
+        // 助手消息带上垂直分表的工具轨迹
+        fillToolTraces(vo.getMessages());
         return vo;
     }
 
@@ -203,6 +210,8 @@ public class ConversationServiceImpl extends ServiceImpl<ConversationMapper, Con
         if (!messageIds.isEmpty()) {
             sources = sourceMapper.delete(Wrappers.<ChatSource>lambdaQuery()
                     .in(ChatSource::getMessageId, messageIds));
+            toolTraceMapper.delete(Wrappers.<ChatMessageToolTrace>lambdaQuery()
+                    .in(ChatMessageToolTrace::getMessageId, messageIds));
         }
         int messages = messageMapper.delete(Wrappers.<ChatMessage>lambdaQuery()
                 .eq(ChatMessage::getConversationId, conversationId));
@@ -279,6 +288,45 @@ public class ConversationServiceImpl extends ServiceImpl<ConversationMapper, Con
                 message.setSources(sources.stream()
                         .map(s -> SourceVO.of(s, s.getSourceTitle()))
                         .toList());
+            }
+        }
+    }
+
+    /**
+     * 批量查询并组装助手消息的工具调用轨迹（优先读取独立的垂直分表）。
+     */
+    private void fillToolTraces(List<MessageVO> messages) {
+        List<Long> assistantIds = messages.stream()
+                .filter(m -> ChatConstants.ROLE_ASSISTANT.equals(m.getRole()))
+                .map(m -> Long.valueOf(m.getMessageId()))
+                .toList();
+
+        if (assistantIds.isEmpty()) {
+            return;
+        }
+
+        Map<Long, List<ChatMessageToolTrace>> grouped = toolTraceMapper.selectList(
+                        Wrappers.<ChatMessageToolTrace>lambdaQuery()
+                                .in(ChatMessageToolTrace::getMessageId, assistantIds)
+                                .orderByAsc(ChatMessageToolTrace::getMessageId)
+                                .orderByAsc(ChatMessageToolTrace::getStepOrder))
+                .stream()
+                .collect(java.util.stream.Collectors.groupingBy(ChatMessageToolTrace::getMessageId));
+
+        for (MessageVO message : messages) {
+            List<ChatMessageToolTrace> traces = grouped.get(Long.valueOf(message.getMessageId()));
+            if (traces != null && !traces.isEmpty()) {
+                List<ChatToolTraceVO> existing = message.getToolTrace();
+                List<ChatToolTraceVO> list = new java.util.ArrayList<>(traces.size());
+                for (int i = 0; i < traces.size(); i++) {
+                    ChatMessageToolTrace trace = traces.get(i);
+                    ChatToolTraceVO vo = ChatToolTraceVO.fromEntity(trace);
+                    if (existing != null && i < existing.size() && StringUtils.hasText(existing.get(i).getCallId())) {
+                        vo.setCallId(existing.get(i).getCallId());
+                    }
+                    list.add(vo);
+                }
+                message.setToolTrace(list);
             }
         }
     }

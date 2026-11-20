@@ -210,6 +210,7 @@ public class ConversationController {
                     @Override
                     public void onDelta(String text) {
                         send(emitter, "delta", ChatStreamEvents.Delta.of(text), clientGone);
+                        send(emitter, "message", ChatStreamEvents.MessageChunk.of(text), clientGone);
                     }
 
                     @Override

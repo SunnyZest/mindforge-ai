@@ -18,12 +18,15 @@ import com.zest.mindforgeai.service.AsyncTaskExecutionService;
 import com.zest.mindforgeai.service.InterviewService;
 import com.zest.mindforgeai.service.ResumeJobAnalysisService;
 import com.zest.mindforgeai.service.ResumeService;
+import com.zest.mindforgeai.service.UserAiTaskService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.security.core.context.SecurityContext;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
+
+import java.time.Duration;
 
 import java.time.LocalDateTime;
 import java.util.Map;
@@ -43,6 +46,7 @@ public class AsyncTaskExecutionServiceImpl implements AsyncTaskExecutionService 
     private final ResumeJobAnalysisService analysisService;
     private final InterviewService interviewService;
     private final AsyncTaskBroadcaster broadcaster;
+    private final UserAiTaskService userAiTaskService;
     private final ObjectMapper objectMapper;
 
     public AsyncTaskExecutionServiceImpl(SysAsyncTaskMapper taskMapper,
@@ -50,12 +54,14 @@ public class AsyncTaskExecutionServiceImpl implements AsyncTaskExecutionService 
                                          ResumeJobAnalysisService analysisService,
                                          InterviewService interviewService,
                                          AsyncTaskBroadcaster broadcaster,
+                                         UserAiTaskService userAiTaskService,
                                          ObjectMapper objectMapper) {
         this.taskMapper = taskMapper;
         this.resumeService = resumeService;
         this.analysisService = analysisService;
         this.interviewService = interviewService;
         this.broadcaster = broadcaster;
+        this.userAiTaskService = userAiTaskService;
         this.objectMapper = objectMapper;
     }
 
@@ -73,6 +79,7 @@ public class AsyncTaskExecutionServiceImpl implements AsyncTaskExecutionService 
         TraceIdHolder.set(traceId);
         log.info("[method=execute] 异步任务开始执行 taskId={} userId={} taskType={} bizId={}",
                 taskId, userId, taskType, bizId);
+        syncUserAiTaskStart(taskId, userId, taskType, bizId);
 
         try {
             updateStage(taskId, "PREPARING", 10, "任务已启动，正在准备运行环境...");
@@ -191,6 +198,7 @@ public class AsyncTaskExecutionServiceImpl implements AsyncTaskExecutionService 
                 .setProgress(100)
                 .setLog("任务已顺利完成")
                 .setResult(resultObj));
+        syncUserAiTaskSuccess(taskId, resultJson);
     }
 
     private void handleFailure(String taskId, String errorMsg, Exception e) {
@@ -211,6 +219,7 @@ public class AsyncTaskExecutionServiceImpl implements AsyncTaskExecutionService 
                 .setProgress(100)
                 .setLog("任务执行失败: " + errorMsg)
                 .setErrorMsg(errorMsg));
+        syncUserAiTaskFailure(taskId, errorMsg);
     }
 
     private void updateStage(String taskId, String stage, Integer progress, String logMessage) {
@@ -227,5 +236,71 @@ public class AsyncTaskExecutionServiceImpl implements AsyncTaskExecutionService 
                 .setStage(stage)
                 .setProgress(progress)
                 .setLog(logMessage));
+    }
+
+    private void syncUserAiTaskStart(String taskId, Long userId, String taskType, String bizId) {
+        String key = (taskType != null ? taskType.toLowerCase().replace('_', '-') : "general") + ":" + bizId;
+        String type = resolveTaskTypeGroup(taskType);
+        String title = resolveTaskTitle(taskType);
+        String route = resolveTargetRoute(taskType, bizId);
+        try {
+            userAiTaskService.recordTaskStart(taskId, userId, key, type, title, route);
+        } catch (Exception e) {
+            log.warn("[method=syncUserAiTaskStart] 同步慢任务启动状态异常 taskId={}", taskId, e);
+        }
+    }
+
+    private void syncUserAiTaskSuccess(String taskId, String resultJson) {
+        SysAsyncTask task = taskMapper.selectById(taskId);
+        int elapsed = task != null && task.getCreatedAt() != null
+                ? (int) Duration.between(task.getCreatedAt(), LocalDateTime.now()).toSeconds()
+                : 0;
+        try {
+            userAiTaskService.recordTaskSuccess(taskId, resultJson, elapsed);
+        } catch (Exception e) {
+            log.warn("[method=syncUserAiTaskSuccess] 同步慢任务成功状态异常 taskId={}", taskId, e);
+        }
+    }
+
+    private void syncUserAiTaskFailure(String taskId, String errorMsg) {
+        SysAsyncTask task = taskMapper.selectById(taskId);
+        int elapsed = task != null && task.getCreatedAt() != null
+                ? (int) Duration.between(task.getCreatedAt(), LocalDateTime.now()).toSeconds()
+                : 0;
+        try {
+            userAiTaskService.recordTaskFailure(taskId, errorMsg, elapsed);
+        } catch (Exception e) {
+            log.warn("[method=syncUserAiTaskFailure] 同步慢任务失败状态异常 taskId={}", taskId, e);
+        }
+    }
+
+    private String resolveTaskTypeGroup(String taskType) {
+        if (taskType == null) return "general";
+        if (taskType.startsWith("RESUME")) return "resume";
+        if (taskType.startsWith("JOB")) return "match";
+        if (taskType.startsWith("INTERVIEW")) return "interview";
+        return "general";
+    }
+
+    private String resolveTaskTitle(String taskType) {
+        if (taskType == null) return "AI 后台长任务";
+        return switch (taskType) {
+            case "RESUME_OPTIMIZE" -> "简历 AI 深度优化";
+            case "JOB_MATCH" -> "岗位匹配度分析";
+            case "INTERVIEW_GENERATE" -> "面试出题与考卷生成";
+            case "INTERVIEW_REPORT" -> "面试复盘与评估报告生成";
+            default -> "AI 慢任务: " + taskType;
+        };
+    }
+
+    private String resolveTargetRoute(String taskType, String bizId) {
+        if (taskType == null || bizId == null) return null;
+        return switch (taskType) {
+            case "RESUME_OPTIMIZE" -> "/resumes/" + bizId;
+            case "JOB_MATCH" -> "/jobs/" + bizId;
+            case "INTERVIEW_GENERATE" -> "/interviews/" + bizId;
+            case "INTERVIEW_REPORT" -> "/interviews/" + bizId + "/report";
+            default -> null;
+        };
     }
 }

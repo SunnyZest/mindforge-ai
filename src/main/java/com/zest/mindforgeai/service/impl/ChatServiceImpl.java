@@ -9,6 +9,7 @@ import com.zest.mindforgeai.common.constant.ChatConstants;
 import com.zest.mindforgeai.common.constant.ErrorCode;
 import com.zest.mindforgeai.common.exception.BizException;
 import com.zest.mindforgeai.mapper.ChatMessageMapper;
+import com.zest.mindforgeai.mapper.ChatMessageToolTraceMapper;
 import com.zest.mindforgeai.mapper.ChatSourceMapper;
 import com.zest.mindforgeai.mapper.ConversationMapper;
 import com.zest.mindforgeai.mapper.DocumentChunkMapper;
@@ -17,6 +18,7 @@ import com.zest.mindforgeai.pojo.dto.RagFeedbackDTO;
 import com.zest.mindforgeai.pojo.dto.RagSearchDTO;
 import com.zest.mindforgeai.pojo.dto.SendMessageDTO;
 import com.zest.mindforgeai.pojo.entity.ChatMessage;
+import com.zest.mindforgeai.pojo.entity.ChatMessageToolTrace;
 import com.zest.mindforgeai.pojo.entity.ChatSource;
 import com.zest.mindforgeai.pojo.entity.Conversation;
 import com.zest.mindforgeai.pojo.entity.DocumentChunk;
@@ -61,6 +63,7 @@ public class ChatServiceImpl implements ChatService {
     private final KnowledgeBaseService knowledgeBaseService;
     private final AiServiceClient aiClient;
     private final ChatMessageMapper messageMapper;
+    private final ChatMessageToolTraceMapper toolTraceMapper;
     private final ChatSourceMapper sourceMapper;
     private final DocumentMapper documentMapper;
     private final DocumentChunkMapper chunkMapper;
@@ -72,6 +75,7 @@ public class ChatServiceImpl implements ChatService {
                            KnowledgeBaseService knowledgeBaseService,
                            AiServiceClient aiClient,
                            ChatMessageMapper messageMapper,
+                           ChatMessageToolTraceMapper toolTraceMapper,
                            ChatSourceMapper sourceMapper,
                            DocumentMapper documentMapper,
                            DocumentChunkMapper chunkMapper,
@@ -82,6 +86,7 @@ public class ChatServiceImpl implements ChatService {
         this.knowledgeBaseService = knowledgeBaseService;
         this.aiClient = aiClient;
         this.messageMapper = messageMapper;
+        this.toolTraceMapper = toolTraceMapper;
         this.sourceMapper = sourceMapper;
         this.documentMapper = documentMapper;
         this.chunkMapper = chunkMapper;
@@ -135,6 +140,7 @@ public class ChatServiceImpl implements ChatService {
         List<ChatToolTraceVO> toolTrace = toToolTraceVOs(data.toolTrace());
         Long assistantId = saveMessage(conversationId, userId, ChatConstants.ROLE_ASSISTANT,
                 data.answer(), conversation.getModelName(), serializeToolTrace(toolTrace));
+        saveToolTraces(assistantId, toolTrace);
         List<SourceVO> sources = saveSources(assistantId, data.sources());
 
         // ⑤ 会话的 updated_at 要更新，否则列表排序不对
@@ -319,6 +325,7 @@ public class ChatServiceImpl implements ChatService {
             Long assistantId = saveMessage(conversationId, userId,
                     ChatConstants.ROLE_ASSISTANT, answer, modelName,
                     serializeToolTrace(collectedTraces));
+            saveToolTraces(assistantId, collectedTraces);
             List<SourceVO> sources = saveSources(assistantId, collected);
             touchConversation(conversationId);
 
@@ -574,6 +581,54 @@ public class ChatServiceImpl implements ChatService {
             log.warn("序列化 Agent 工具调度轨迹失败，本次不落库轨迹：{}", e.getMessage());
             return null;
         }
+    }
+
+    private void saveToolTraces(Long messageId, List<ChatToolTraceVO> traces) {
+        if (messageId == null || traces == null || traces.isEmpty()) {
+            return;
+        }
+        int order = 1;
+        for (ChatToolTraceVO trace : traces) {
+            ChatMessageToolTrace entity = new ChatMessageToolTrace();
+            entity.setMessageId(messageId);
+            String toolName = StringUtils.hasText(trace.getToolName()) ? trace.getToolName() : trace.getName();
+            entity.setToolName(toolName != null ? toolName : "unknown_tool");
+            entity.setDisplayName(trace.getDisplayName());
+            String status = trace.getStatus();
+            if ("error".equalsIgnoreCase(status)) {
+                status = "failed";
+            } else if (!StringUtils.hasText(status)) {
+                status = "success";
+            }
+            entity.setToolStatus(status);
+
+            String inputStr = trace.getInput();
+            if (!StringUtils.hasText(inputStr) && trace.getArguments() != null && !trace.getArguments().isEmpty()) {
+                try {
+                    inputStr = objectMapper.writeValueAsString(trace.getArguments());
+                } catch (Exception ignore) {
+                    inputStr = String.valueOf(trace.getArguments());
+                }
+            }
+            entity.setInputSummary(truncateSummary(inputStr, 200));
+
+            String outputStr = StringUtils.hasText(trace.getOutputSummary()) ? trace.getOutputSummary() : trace.getSummary();
+            entity.setOutputSummary(truncateSummary(outputStr, 300));
+
+            entity.setCostMs(trace.getCostMs() != null ? trace.getCostMs() : (trace.getDurationMs() != null ? trace.getDurationMs() : 0));
+            entity.setStepOrder(trace.getStep() != null ? trace.getStep() : order);
+            entity.setCreatedAt(LocalDateTime.now());
+            toolTraceMapper.insert(entity);
+            order++;
+        }
+    }
+
+    private String truncateSummary(String text, int maxLength) {
+        if (!StringUtils.hasText(text)) {
+            return null;
+        }
+        String trimmed = text.trim();
+        return trimmed.length() <= maxLength ? trimmed : trimmed.substring(0, maxLength);
     }
 
     /**

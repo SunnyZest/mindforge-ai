@@ -14,6 +14,49 @@
 
 
 -- ============================================================
+-- 2026-11-20  新增智能体工具轨迹分表（chat_message_tool_trace）与用户慢任务表（user_ai_task）
+--
+-- 背景：1. 严禁在 chat_message 主表中存放大体积 JSON，将工具调用轨迹解耦至独立的垂直分表
+--         避免 InnoDB 溢出页影响主表列表查询，并对齐前端 ChatToolTraceItem 强类型契约。
+--      2. 前端 useAiTaskStore 慢任务跨端持久化，支持用户切换设备或刷新后追溯已完成任务。
+-- ============================================================
+
+CREATE TABLE IF NOT EXISTS `chat_message_tool_trace` (
+  `id` BIGINT NOT NULL AUTO_INCREMENT COMMENT '主键ID',
+  `message_id` BIGINT NOT NULL COMMENT '关联 chat_message.id',
+  `tool_name` VARCHAR(64) NOT NULL COMMENT '调用的工具唯一英文标识 (如 query_knowledge_base, match_job)',
+  `display_name` VARCHAR(64) DEFAULT NULL COMMENT '前端展示的友好名称 (如 企业智库检索, 职位JD对齐)',
+  `tool_status` VARCHAR(20) NOT NULL DEFAULT 'success' COMMENT '执行状态: running / success / failed',
+  `input_summary` VARCHAR(500) DEFAULT NULL COMMENT '入参轻量摘要(建议截断至 200 字以内)',
+  `output_summary` VARCHAR(1000) DEFAULT NULL COMMENT '出参轻量摘要(建议截断至 300 字以内，严禁存全文)',
+  `cost_ms` INT DEFAULT 0 COMMENT '执行耗时(毫秒)',
+  `step_order` INT NOT NULL DEFAULT 1 COMMENT '多工具调用执行顺序号 (1, 2, 3...)',
+  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '记录时间',
+  PRIMARY KEY (`id`),
+  KEY `idx_msg_id_order` (`message_id`, `step_order`),
+  KEY `idx_tool_perf` (`tool_name`, `tool_status`, `cost_ms`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='AI智能体工具调用轨迹表';
+
+CREATE TABLE IF NOT EXISTS `user_ai_task` (
+  `id` VARCHAR(64) NOT NULL COMMENT '任务ID (UUID)',
+  `user_id` BIGINT NOT NULL COMMENT '所属用户ID',
+  `task_key` VARCHAR(128) NOT NULL COMMENT '业务去重唯一键 (如 resume-optimize:12, job-match:12:34)',
+  `task_type` VARCHAR(32) NOT NULL COMMENT '任务类型: resume / match / interview / general',
+  `title` VARCHAR(128) NOT NULL COMMENT '任务展示标题 (如 简历 AI 深度优化（个人总结）)',
+  `target_route` VARCHAR(255) DEFAULT NULL COMMENT '前端跳转目标路由 (如 /resumes/12)',
+  `status` VARCHAR(20) NOT NULL DEFAULT 'RUNNING' COMMENT '状态: RUNNING / SUCCESS / FAILED',
+  `elapsed_seconds` INT NOT NULL DEFAULT 0 COMMENT '耗时秒数',
+  `result_json` LONGTEXT DEFAULT NULL COMMENT '任务结果数据 JSON (仅在 SUCCESS 时存入)',
+  `error_message` VARCHAR(500) DEFAULT NULL COMMENT '失败错误信息',
+  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '启动时间',
+  `finished_at` DATETIME DEFAULT NULL COMMENT '完成时间',
+  PRIMARY KEY (`id`),
+  KEY `idx_user_status` (`user_id`, `status`),
+  KEY `idx_task_key` (`user_id`, `task_key`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='用户全局后台AI慢任务表';
+
+
+-- ============================================================
 -- 2026-11-20  新增全局异步长任务表（sys_async_task）
 --
 -- 背景：前端上线「全局后台任务中心」，支持简历优化、岗位匹配、面试出题与复盘报告等
