@@ -3,6 +3,7 @@ package com.zest.mindforgeai.service;
 import com.zest.mindforgeai.pojo.dto.RagFeedbackDTO;
 import com.zest.mindforgeai.pojo.dto.RagSearchDTO;
 import com.zest.mindforgeai.pojo.dto.SendMessageDTO;
+import com.zest.mindforgeai.pojo.vo.ChatToolTraceVO;
 import com.zest.mindforgeai.pojo.vo.RagSearchVO;
 import com.zest.mindforgeai.pojo.vo.SendMessageResultVO;
 import com.zest.mindforgeai.pojo.vo.SourceVO;
@@ -85,6 +86,11 @@ public interface ChatService {
 
         /** 生成完成，回答已落库 */
         void onDone(String messageId, String answer, boolean hasAnswer);
+
+        /** 生成完成，回答已落库（带 Agent 工具调度轨迹） */
+        default void onDone(String messageId, String answer, boolean hasAnswer, List<ChatToolTraceVO> toolTrace) {
+            onDone(messageId, answer, hasAnswer);
+        }
 
         /** 出错（代替 onDone）。⚠️ 此时前面的 delta 可能已经推出去了 */
         void onError(int code, String message);

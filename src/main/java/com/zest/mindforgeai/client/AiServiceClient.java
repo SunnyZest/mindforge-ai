@@ -376,9 +376,16 @@ public class AiServiceClient {
                     node.path("summary").asText(""),
                     node.path("step").asInt(1));
             case "delta" -> handler.onDelta(node.path("text").asText(""));
-            case "done" -> handler.onDone(
-                    node.path("answer").asText(null),
-                    node.path("hasAnswer").asBoolean(false));
+            case "done" -> {
+                List<ToolTraceItem> toolTrace = node.has("toolTrace") && node.get("toolTrace").isArray()
+                        ? objectMapper.convertValue(node.get("toolTrace"), new TypeReference<List<ToolTraceItem>>() {
+                        })
+                        : List.of();
+                handler.onDone(
+                        node.path("answer").asText(null),
+                        node.path("hasAnswer").asBoolean(false),
+                        toolTrace);
+            }
             case "error" -> handler.onError(
                     node.path("code").asInt(ErrorCode.AI_SERVICE_ERROR.getCode()),
                     node.path("message").asText("AI 服务出错"));
@@ -806,6 +813,11 @@ public class AiServiceClient {
 
         /** 生成完成。{@code hasAnswer = false} 表示模型判定资料答不了（返回了兜底话术） */
         void onDone(String answer, boolean hasAnswer);
+
+        /** 生成完成（带 Agent 工具调度轨迹） */
+        default void onDone(String answer, boolean hasAnswer, List<ToolTraceItem> toolTrace) {
+            onDone(answer, hasAnswer);
+        }
 
         /**
          * 出错 —— <b>它代替 {@code onDone}，不会两个都来</b>。

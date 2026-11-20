@@ -2,18 +2,28 @@ package com.zest.mindforgeai.api;
 
 import com.zest.mindforgeai.client.AiServiceClient;
 import com.zest.mindforgeai.common.constant.ErrorCode;
+import com.zest.mindforgeai.pojo.dto.SendMessageDTO;
+import com.zest.mindforgeai.pojo.vo.ChatToolTraceVO;
+import com.zest.mindforgeai.service.ChatService;
 import com.zest.mindforgeai.support.AbstractApiTest;
 import com.zest.mindforgeai.support.ApiResult;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.security.core.context.SecurityContextHolder;
+import com.zest.mindforgeai.security.LoginUser;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -40,6 +50,9 @@ class ConversationApiTest extends AbstractApiTest {
 
     private String token;
     private Long myUserId;
+
+    @Autowired
+    private ChatService chatService;
 
     @BeforeEach
     void setUp() {
@@ -334,6 +347,281 @@ class ConversationApiTest extends AbstractApiTest {
     }
 
     @Test
+    @DisplayName("开启 Agent 模式同步发消息：返回工具调用轨迹并持久化到 chat_message.tool_trace_json")
+    void sendMessageWithAgentPersistsToolTrace() {
+        long id = create("Agent 模式测试");
+        List<AiServiceClient.ToolTraceItem> mockTraces = List.of(
+                new AiServiceClient.ToolTraceItem(
+                        "call_rag_1",
+                        "search_knowledge_base",
+                        "知识库检索",
+                        "BUILTIN",
+                        Map.of("query", "Spring 事务传播机制"),
+                        true,
+                        128,
+                        "检索到 3 条关于传播特性的文档",
+                        1
+                ),
+                new AiServiceClient.ToolTraceItem(
+                        "call_calc_2",
+                        "calculator",
+                        "计算器",
+                        "BUILTIN",
+                        Map.of("expression", "1000 * 0.8"),
+                        true,
+                        15,
+                        "计算结果: 800.0",
+                        2
+                )
+        );
+
+        when(aiServiceClient.chat(any())).thenReturn(new AiServiceClient.ChatData(
+                "Spring 事务传播行为主要有 REQUIRED、REQUIRES_NEW 等……",
+                List.of(),
+                true,
+                true,
+                false,
+                mockTraces
+        ));
+
+        ApiResult res = post(PATH + "/" + id + "/messages", token, Map.of(
+                "message", "请帮我分析事务传播并算下折扣",
+                "enableAgent", true
+        )).assertSuccess();
+
+        // 1. 返回结果 VO 中包含 toolTrace 且字段正确
+        var toolTraceJsonNode = res.data().path("toolTrace");
+        assertThat(toolTraceJsonNode.isArray()).isTrue();
+        assertThat(toolTraceJsonNode).hasSize(2);
+        assertThat(toolTraceJsonNode.get(0).path("toolName").asText()).isEqualTo("search_knowledge_base");
+        assertThat(toolTraceJsonNode.get(0).path("status").asText()).isEqualTo("success");
+        assertThat(toolTraceJsonNode.get(1).path("toolName").asText()).isEqualTo("calculator");
+
+        // 2. 验证 chat_message 表中 tool_trace_json 字段是否落库
+        String messageId = res.str("messageId");
+        String toolTraceJsonInDb = jdbc.queryForObject(
+                "SELECT tool_trace_json FROM chat_message WHERE id = ?",
+                String.class, Long.valueOf(messageId));
+        assertThat(toolTraceJsonInDb).isNotBlank();
+        assertThat(toolTraceJsonInDb).contains("search_knowledge_base", "calculator", "800.0");
+
+        // 3. 验证通过会话详情接口获取历史消息时，toolTrace 被完整反序列化
+        var detailRes = get(PATH + "/" + id, token).assertSuccess().data();
+        var assistantMsg = detailRes.path("messages").get(1);
+        assertThat(assistantMsg.path("toolTrace")).hasSize(2);
+        assertThat(assistantMsg.path("toolTrace").get(0).path("callId").asText()).isEqualTo("call_rag_1");
+        assertThat(assistantMsg.path("toolTrace").get(0).path("displayName").asText()).isEqualTo("知识库检索");
+        assertThat(assistantMsg.path("toolTrace").get(1).path("durationMs").asInt()).isEqualTo(15);
+    }
+
+    @Test
+    @DisplayName("流式对话（Agent 多工具调用）：完整收集多轮 tool_call / tool_result 并落库 tool_trace_json")
+    void streamChatWithAgentPersistsToolTrace() {
+        long id = create("流式 Agent 模式测试");
+
+        // 模拟 Python AI 服务的流式推送：2 轮工具调用 + 正文 + done
+        doAnswer(invocation -> {
+            AiServiceClient.ChatStreamHandler handler = invocation.getArgument(1);
+            handler.onSources(List.of(), false, false);
+
+            // 第 1 轮工具调用：检索
+            handler.onToolCall("call_step1", "search_knowledge_base", "智库检索", "BUILTIN",
+                    Map.of("query", "分布式锁"), 1);
+            handler.onToolResult("call_step1", "search_knowledge_base", "智库检索",
+                    true, 180, "检索到 Redis 分布式锁实现方案", 1);
+
+            // 第 2 轮工具调用：代码检测
+            handler.onToolCall("call_step2", "lint_code", "代码质量审查", "BUILTIN",
+                    Map.of("lang", "java"), 2);
+            handler.onToolResult("call_step2", "lint_code", "代码质量审查",
+                    true, 95, "未发现严重漏洞", 2);
+
+            // 正文增量
+            handler.onDelta("基于 Redis 的分布式锁需要注意");
+            handler.onDelta("看门狗续期与原子释放。");
+
+            // 完成事件
+            handler.onDone("基于 Redis 的分布式锁需要注意看门狗续期与原子释放。", true, List.of(
+                    new AiServiceClient.ToolTraceItem("call_step1", "search_knowledge_base", "智库检索", "BUILTIN",
+                            Map.of("query", "分布式锁"), true, 180, "检索到 Redis 分布式锁实现方案", 1),
+                    new AiServiceClient.ToolTraceItem("call_step2", "lint_code", "代码质量审查", "BUILTIN",
+                            Map.of("lang", "java"), true, 95, "未发现严重漏洞", 2)
+            ));
+            return null;
+        }).when(aiServiceClient).chatStream(any(), any());
+
+        SendMessageDTO dto = new SendMessageDTO();
+        dto.setMessage("介绍下分布式锁");
+        dto.setEnableAgent(true);
+
+        List<ChatToolTraceVO> callbackTraces = new ArrayList<>();
+        String[] savedAssistantId = new String[1];
+
+        setSecurityUser(myUserId, USER_NAME);
+        try {
+            chatService.chatStream(id, dto, new ChatService.ChatStreamHandler() {
+                @Override
+                public void onSources(List<com.zest.mindforgeai.pojo.vo.SourceVO> sources, boolean hasContext, boolean contextTruncated) {
+                }
+
+                @Override
+                public void onDelta(String text) {
+                }
+
+                @Override
+                public void onDone(String messageId, String answer, boolean hasAnswer) {
+                }
+
+                @Override
+                public void onDone(String messageId, String answer, boolean hasAnswer, List<ChatToolTraceVO> toolTrace) {
+                    savedAssistantId[0] = messageId;
+                    if (toolTrace != null) {
+                        callbackTraces.addAll(toolTrace);
+                    }
+                }
+
+                @Override
+                public void onError(int code, String message) {
+                }
+            });
+        } finally {
+            SecurityContextHolder.clearContext();
+        }
+
+        // 1. 验证回调中已带上 2 条工具轨迹
+        assertThat(callbackTraces).hasSize(2);
+        assertThat(callbackTraces.get(0).getCallId()).isEqualTo("call_step1");
+        assertThat(callbackTraces.get(0).getStatus()).isEqualTo("success");
+        assertThat(callbackTraces.get(1).getCallId()).isEqualTo("call_step2");
+        assertThat(callbackTraces.get(1).getDurationMs()).isEqualTo(95);
+
+        // 2. 验证数据库中落库的 tool_trace_json 字段
+        assertThat(savedAssistantId[0]).isNotBlank();
+        String jsonInDb = jdbc.queryForObject(
+                "SELECT tool_trace_json FROM chat_message WHERE id = ?",
+                String.class, Long.valueOf(savedAssistantId[0]));
+        assertThat(jsonInDb).isNotBlank();
+        assertThat(jsonInDb).contains("call_step1", "search_knowledge_base", "call_step2", "lint_code");
+
+        // 3. 验证历史详情可还原完整 2 轮轨迹
+        var detailRes = get(PATH + "/" + id, token).assertSuccess().data();
+        var assistantMsg = detailRes.path("messages").get(1);
+        assertThat(assistantMsg.path("toolTrace")).hasSize(2);
+        assertThat(assistantMsg.path("toolTrace").get(0).path("summary").asText())
+                .isEqualTo("检索到 Redis 分布式锁实现方案");
+        assertThat(assistantMsg.path("toolTrace").get(1).path("summary").asText())
+                .isEqualTo("未发现严重漏洞");
+    }
+
+    @Test
+    @DisplayName("流式对话工具未正常结束时：入库前自动对齐纠偏，避免悬挂 running 状态")
+    void streamChatWithHangingToolMarksErrorNotHanging() {
+        long id = create("流式工具中断测试");
+
+        // 模拟异常场景：tool_call 产生后，tool_result 丢失/未返回，直接进入 onDone
+        doAnswer(invocation -> {
+            AiServiceClient.ChatStreamHandler handler = invocation.getArgument(1);
+            handler.onSources(List.of(), false, false);
+
+            handler.onToolCall("call_hang_1", "hanging_tool", "耗时工具", "BUILTIN",
+                    Map.of("data", "test"), 1);
+            // 注意：这里没有推送 tool_result，直接 done 且 done 里的 toolTrace 也为空
+            handler.onDone("回答完毕", true, List.of());
+            return null;
+        }).when(aiServiceClient).chatStream(any(), any());
+
+        SendMessageDTO dto = new SendMessageDTO();
+        dto.setMessage("测试未闭合工具");
+        dto.setEnableAgent(true);
+
+        String[] savedAssistantId = new String[1];
+        setSecurityUser(myUserId, USER_NAME);
+        try {
+            chatService.chatStream(id, dto, new ChatService.ChatStreamHandler() {
+                @Override
+                public void onSources(List<com.zest.mindforgeai.pojo.vo.SourceVO> sources, boolean hasContext, boolean contextTruncated) {
+                }
+
+                @Override
+                public void onDelta(String text) {
+                }
+
+                @Override
+                public void onDone(String messageId, String answer, boolean hasAnswer) {
+                    savedAssistantId[0] = messageId;
+                }
+
+                @Override
+                public void onError(int code, String message) {
+                }
+            });
+        } finally {
+            SecurityContextHolder.clearContext();
+        }
+
+        // 验证落库的数据中状态已被自动校准为 error，而不是悬挂在 running
+        String jsonInDb = jdbc.queryForObject(
+                "SELECT tool_trace_json FROM chat_message WHERE id = ?",
+                String.class, Long.valueOf(savedAssistantId[0]));
+        assertThat(jsonInDb).isNotBlank();
+        assertThat(jsonInDb).contains("\"status\":\"error\"");
+        assertThat(jsonInDb).doesNotContain("\"status\":\"running\"");
+    }
+
+    @Test
+    @DisplayName("流式对话丢包兜底：实时事件缺失但 done 事件携带 toolTrace 时能完整恢复并落库")
+    void streamChatDoneFallbackPopulatesTraces() {
+        long id = create("流式兜底恢复测试");
+
+        doAnswer(invocation -> {
+            AiServiceClient.ChatStreamHandler handler = invocation.getArgument(1);
+            handler.onSources(List.of(), false, false);
+            // 实时 tool_call/tool_result 均因网络抖动未送达，但在 done 中携带了完整 trace
+            handler.onDelta("最终回答");
+            handler.onDone("最终回答", true, List.of(
+                    new AiServiceClient.ToolTraceItem("call_fallback_1", "recovered_tool", "恢复的工具",
+                            "BUILTIN", Map.of("key", "val"), true, 50, "兜底成功", 1)
+            ));
+            return null;
+        }).when(aiServiceClient).chatStream(any(), any());
+
+        SendMessageDTO dto = new SendMessageDTO();
+        dto.setMessage("测试兜底恢复");
+        dto.setEnableAgent(true);
+
+        String[] savedAssistantId = new String[1];
+        setSecurityUser(myUserId, USER_NAME);
+        try {
+            chatService.chatStream(id, dto, new ChatService.ChatStreamHandler() {
+                @Override
+                public void onSources(List<com.zest.mindforgeai.pojo.vo.SourceVO> sources, boolean hasContext, boolean contextTruncated) {
+                }
+
+                @Override
+                public void onDelta(String text) {
+                }
+
+                @Override
+                public void onDone(String messageId, String answer, boolean hasAnswer) {
+                    savedAssistantId[0] = messageId;
+                }
+
+                @Override
+                public void onError(int code, String message) {
+                }
+            });
+        } finally {
+            SecurityContextHolder.clearContext();
+        }
+
+        String jsonInDb = jdbc.queryForObject(
+                "SELECT tool_trace_json FROM chat_message WHERE id = ?",
+                String.class, Long.valueOf(savedAssistantId[0]));
+        assertThat(jsonInDb).isNotBlank();
+        assertThat(jsonInDb).contains("call_fallback_1", "recovered_tool", "兜底成功");
+    }
+
+    @Test
     @DisplayName("消息为空 / topK 越界 → 40001，且【不调 AI】（别白花一次钱）")
     void messageIsValidatedBeforeCallingAi() {
         long id = create("提问的会话");
@@ -490,6 +778,13 @@ class ConversationApiTest extends AbstractApiTest {
     private void stubChat(List<AiServiceClient.Source> sources) {
         when(aiServiceClient.chat(any())).thenReturn(new AiServiceClient.ChatData(
                 "索引失效通常是这三种情况……", sources, true, true, false));
+    }
+
+    private void setSecurityUser(Long userId, String username) {
+        LoginUser loginUser = new LoginUser(userId, username, "", true, List.of(new SimpleGrantedAuthority("ROLE_USER")));
+        UsernamePasswordAuthenticationToken authentication =
+                new UsernamePasswordAuthenticationToken(loginUser, null, loginUser.getAuthorities());
+        SecurityContextHolder.getContext().setAuthentication(authentication);
     }
 
     private static final java.util.concurrent.atomic.AtomicLong SEQ =

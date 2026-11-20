@@ -1,5 +1,6 @@
 package com.zest.mindforgeai.pojo.vo;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.Data;
 
@@ -148,11 +149,20 @@ public final class ChatStreamEvents {
         @Schema(description = "是否给出了实质回答。false 表示资料答不了，返回的是兜底话术")
         private Boolean hasAnswer;
 
+        @Schema(description = "Agent 工具调度轨迹（仅在有工具调用时包含）")
+        @JsonInclude(JsonInclude.Include.NON_EMPTY)
+        private List<ChatToolTraceVO> toolTrace;
+
         public static Done of(String messageId, String answer, boolean hasAnswer) {
+            return of(messageId, answer, hasAnswer, null);
+        }
+
+        public static Done of(String messageId, String answer, boolean hasAnswer, List<ChatToolTraceVO> toolTrace) {
             Done vo = new Done();
             vo.setMessageId(messageId);
             vo.setAnswer(answer);
             vo.setHasAnswer(hasAnswer);
+            vo.setToolTrace(toolTrace != null && !toolTrace.isEmpty() ? toolTrace : null);
             return vo;
         }
     }

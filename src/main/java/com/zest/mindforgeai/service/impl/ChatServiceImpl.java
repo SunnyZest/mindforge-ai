@@ -238,7 +238,7 @@ public class ChatServiceImpl implements ChatService {
         @Override
         public void onToolCall(String callId, String toolName, String displayName,
                                String toolType, Map<String, Object> arguments, Integer step) {
-            String safeCallId = StringUtils.hasText(callId) ? callId : ("call_" + collectedTraces.size());
+            String safeCallId = StringUtils.hasText(callId) ? callId.trim() : ("call_" + (collectedTraces.size() + 1));
             ChatToolTraceVO trace = new ChatToolTraceVO()
                     .setCallId(safeCallId)
                     .setToolName(toolName)
@@ -249,27 +249,42 @@ public class ChatServiceImpl implements ChatService {
                     .setStatus("running");
             collectedTraces.add(trace);
             traceByCallId.put(safeCallId, trace);
-            handler.onToolCall(callId, toolName, displayName, toolType, arguments, step);
+            if (StringUtils.hasText(callId)) {
+                traceByCallId.put(callId.trim(), trace);
+            }
+            handler.onToolCall(safeCallId, toolName, displayName, toolType, arguments, step);
         }
 
         @Override
         public void onToolResult(String callId, String toolName, String displayName,
                                  boolean success, int durationMs, String summary, Integer step) {
-            ChatToolTraceVO trace = StringUtils.hasText(callId) ? traceByCallId.get(callId) : null;
+            String trimmedCallId = StringUtils.hasText(callId) ? callId.trim() : null;
+            ChatToolTraceVO trace = trimmedCallId != null ? traceByCallId.get(trimmedCallId) : null;
+            if (trace == null && !collectedTraces.isEmpty()) {
+                for (int i = collectedTraces.size() - 1; i >= 0; i--) {
+                    ChatToolTraceVO candidate = collectedTraces.get(i);
+                    if (Objects.equals(candidate.getToolName(), toolName) && "running".equalsIgnoreCase(candidate.getStatus())) {
+                        trace = candidate;
+                        break;
+                    }
+                }
+            }
             if (trace == null) {
+                String safeCallId = trimmedCallId != null ? trimmedCallId : ("call_" + (collectedTraces.size() + 1));
                 trace = new ChatToolTraceVO()
-                        .setCallId(StringUtils.hasText(callId) ? callId : ("call_" + collectedTraces.size()))
+                        .setCallId(safeCallId)
                         .setToolName(toolName)
                         .setDisplayName(StringUtils.hasText(displayName) ? displayName : toolName)
                         .setToolType("BUILTIN")
                         .setArguments(Map.of())
                         .setStep(Objects.requireNonNullElse(step, 1));
                 collectedTraces.add(trace);
+                traceByCallId.put(safeCallId, trace);
             }
             trace.setStatus(success ? "success" : "error")
                     .setDurationMs(durationMs)
                     .setSummary(summary);
-            handler.onToolResult(callId, toolName, displayName, success, durationMs, summary, step);
+            handler.onToolResult(trace.getCallId(), toolName, displayName, success, durationMs, summary, step);
         }
 
         @Override
@@ -280,7 +295,26 @@ public class ChatServiceImpl implements ChatService {
 
         @Override
         public void onDone(String fullAnswer, boolean hasAnswer) {
+            onDone(fullAnswer, hasAnswer, List.of());
+        }
+
+        @Override
+        public void onDone(String fullAnswer, boolean hasAnswer, List<AiServiceClient.ToolTraceItem> doneTraces) {
             String answer = fullAnswer != null ? fullAnswer : streamed.toString();
+
+            // 双保险：若 stream 过程中未收到实时 tool_call/tool_result 事件，以 done 携带的完整轨迹兜底
+            if (collectedTraces.isEmpty() && doneTraces != null && !doneTraces.isEmpty()) {
+                collectedTraces.addAll(toToolTraceVOs(doneTraces));
+            } else if (doneTraces != null && !doneTraces.isEmpty()) {
+                mergeDoneTraces(doneTraces);
+            }
+
+            // 兜底保护：确保所有持久化的工具轨迹不会以 running 悬挂状态入库（避免历史回放卡在加载动画）
+            for (ChatToolTraceVO trace : collectedTraces) {
+                if ("running".equalsIgnoreCase(trace.getStatus())) {
+                    trace.setStatus("error").setSummary("执行中断未返回结果");
+                }
+            }
 
             Long assistantId = saveMessage(conversationId, userId,
                     ChatConstants.ROLE_ASSISTANT, answer, modelName,
@@ -291,7 +325,45 @@ public class ChatServiceImpl implements ChatService {
             log.info("[method=chatStream] 流式对话完成 conversationId={} 回答 {} 字，引用 {} 条，工具轨迹 {} 条",
                     conversationId, answer.length(), sources.size(), collectedTraces.size());
 
-            handler.onDone(String.valueOf(assistantId), answer, hasAnswer);
+            handler.onDone(String.valueOf(assistantId), answer, hasAnswer, collectedTraces);
+        }
+
+        private void mergeDoneTraces(List<AiServiceClient.ToolTraceItem> doneTraces) {
+            Map<String, ChatToolTraceVO> existingMap = new HashMap<>();
+            for (ChatToolTraceVO trace : collectedTraces) {
+                if (StringUtils.hasText(trace.getCallId())) {
+                    existingMap.put(trace.getCallId(), trace);
+                }
+            }
+            for (AiServiceClient.ToolTraceItem item : doneTraces) {
+                String callId = item.callId();
+                if (StringUtils.hasText(callId) && existingMap.containsKey(callId)) {
+                    ChatToolTraceVO trace = existingMap.get(callId);
+                    if ("running".equalsIgnoreCase(trace.getStatus())) {
+                        trace.setStatus(Boolean.FALSE.equals(item.success()) ? "error" : "success");
+                    }
+                    if (trace.getDurationMs() == null || trace.getDurationMs() == 0) {
+                        trace.setDurationMs(item.durationMs());
+                    }
+                    if (!StringUtils.hasText(trace.getSummary())) {
+                        trace.setSummary(item.summary());
+                    }
+                    if (trace.getArguments() == null || trace.getArguments().isEmpty()) {
+                        trace.setArguments(item.arguments() != null ? item.arguments() : Map.of());
+                    }
+                } else {
+                    collectedTraces.add(new ChatToolTraceVO()
+                            .setCallId(StringUtils.hasText(item.callId()) ? item.callId() : ("call_" + (collectedTraces.size() + 1)))
+                            .setToolName(item.toolName())
+                            .setDisplayName(StringUtils.hasText(item.displayName()) ? item.displayName() : item.toolName())
+                            .setToolType(StringUtils.hasText(item.toolType()) ? item.toolType() : "BUILTIN")
+                            .setArguments(item.arguments() != null ? item.arguments() : Map.of())
+                            .setStep(Objects.requireNonNullElse(item.step(), 1))
+                            .setStatus(Boolean.FALSE.equals(item.success()) ? "error" : "success")
+                            .setDurationMs(item.durationMs())
+                            .setSummary(item.summary()));
+                }
+            }
         }
 
         @Override
@@ -479,7 +551,7 @@ public class ChatServiceImpl implements ChatService {
         List<ChatToolTraceVO> list = new ArrayList<>(items.size());
         for (AiServiceClient.ToolTraceItem item : items) {
             list.add(new ChatToolTraceVO()
-                    .setCallId(item.callId())
+                    .setCallId(StringUtils.hasText(item.callId()) ? item.callId() : ("call_" + (list.size() + 1)))
                     .setToolName(item.toolName())
                     .setDisplayName(StringUtils.hasText(item.displayName()) ? item.displayName() : item.toolName())
                     .setToolType(StringUtils.hasText(item.toolType()) ? item.toolType() : "BUILTIN")

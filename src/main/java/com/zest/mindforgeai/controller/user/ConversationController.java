@@ -214,8 +214,14 @@ public class ConversationController {
 
                     @Override
                     public void onDone(String messageId, String answer, boolean hasAnswer) {
+                        onDone(messageId, answer, hasAnswer, null);
+                    }
+
+                    @Override
+                    public void onDone(String messageId, String answer, boolean hasAnswer,
+                                       List<com.zest.mindforgeai.pojo.vo.ChatToolTraceVO> toolTrace) {
                         send(emitter, "done",
-                                ChatStreamEvents.Done.of(messageId, answer, hasAnswer), clientGone);
+                                ChatStreamEvents.Done.of(messageId, answer, hasAnswer, toolTrace), clientGone);
                     }
 
                     @Override
