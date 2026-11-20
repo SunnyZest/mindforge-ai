@@ -22,6 +22,8 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
+import java.util.List;
+
 /**
  * 全局异步慢任务控制器。
  * <p>
@@ -53,8 +55,8 @@ public class AsyncTaskController {
 
     @Operation(summary = "查询活跃/未完结的任务（支持页面自动重连）")
     @GetMapping("/active")
-    public Result<AsyncTaskVO> getActiveTask(@RequestParam String taskType,
-                                            @RequestParam String bizId) {
+    public Result<AsyncTaskVO> getActiveTask(@RequestParam(required = false) String taskType,
+                                            @RequestParam(required = false) String bizId) {
         AsyncTaskVO vo = asyncTaskService.getActiveTask(taskType, bizId);
         return Result.success(vo);
     }
@@ -63,6 +65,20 @@ public class AsyncTaskController {
     @GetMapping("/{taskId}/status")
     public Result<AsyncTaskStatusVO> getTaskStatus(@PathVariable String taskId) {
         AsyncTaskStatusVO vo = asyncTaskService.getTaskStatus(taskId);
+        return Result.success(vo);
+    }
+
+    @Operation(summary = "查询最近任务列表（供全局任务中心面板查看）")
+    @GetMapping("/recent")
+    public Result<List<AsyncTaskVO>> listRecentTasks(@RequestParam(defaultValue = "10") int limit) {
+        List<AsyncTaskVO> list = asyncTaskService.listRecentTasks(limit);
+        return Result.success(list);
+    }
+
+    @Operation(summary = "主动取消进行中的任务")
+    @PostMapping("/{taskId}/cancel")
+    public Result<AsyncTaskStatusVO> cancelTask(@PathVariable String taskId) {
+        AsyncTaskStatusVO vo = asyncTaskService.cancelTask(taskId);
         return Result.success(vo);
     }
 

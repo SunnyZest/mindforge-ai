@@ -1,5 +1,6 @@
 package com.zest.mindforgeai.service.impl;
 
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.zest.mindforgeai.common.constant.AsyncTaskStatus;
@@ -25,6 +26,7 @@ import com.zest.mindforgeai.service.AsyncTaskExecutionService;
 import com.zest.mindforgeai.service.AsyncTaskService;
 import com.zest.mindforgeai.utils.SecurityUtils;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.http.MediaType;
 import org.springframework.security.core.context.SecurityContext;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -34,7 +36,10 @@ import org.springframework.util.StringUtils;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import java.io.IOException;
+import java.time.Duration;
 import java.time.LocalDateTime;
+import java.util.Collections;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -50,6 +55,8 @@ public class AsyncTaskServiceImpl implements AsyncTaskService {
 
     private static final long SSE_TIMEOUT_MILLIS = 180_000L;
     private static final int IDEMPOTENT_WINDOW_MINUTES = 5;
+    private static final int STALE_TASK_MINUTES = 10;
+    private static final String LOCK_PREFIX = "mf:task:lock:";
 
     private final SysAsyncTaskMapper taskMapper;
     private final AsyncTaskExecutionService asyncExecutionService;
@@ -58,6 +65,7 @@ public class AsyncTaskServiceImpl implements AsyncTaskService {
     private final ResumeMapper resumeMapper;
     private final JobMapper jobMapper;
     private final InterviewMapper interviewMapper;
+    private final StringRedisTemplate redis;
 
     public AsyncTaskServiceImpl(SysAsyncTaskMapper taskMapper,
                                 AsyncTaskExecutionService asyncExecutionService,
@@ -65,7 +73,8 @@ public class AsyncTaskServiceImpl implements AsyncTaskService {
                                 ObjectMapper objectMapper,
                                 ResumeMapper resumeMapper,
                                 JobMapper jobMapper,
-                                InterviewMapper interviewMapper) {
+                                InterviewMapper interviewMapper,
+                                StringRedisTemplate redis) {
         this.taskMapper = taskMapper;
         this.asyncExecutionService = asyncExecutionService;
         this.broadcaster = broadcaster;
@@ -73,6 +82,7 @@ public class AsyncTaskServiceImpl implements AsyncTaskService {
         this.resumeMapper = resumeMapper;
         this.jobMapper = jobMapper;
         this.interviewMapper = interviewMapper;
+        this.redis = redis;
     }
 
     @Override
@@ -85,6 +95,9 @@ public class AsyncTaskServiceImpl implements AsyncTaskService {
         log.info("[method=submitTask] 收到任务提交请求 userId={} taskType={} bizId={}",
                 userId, dto.getTaskType(), dto.getBizId());
         validateResourceOwnership(userId, type, dto.getBizId(), dto.getParams());
+
+        // Redis 轻量防并发双击锁
+        acquireConcurrentLock(userId, dto.getTaskType(), dto.getBizId());
 
         SysAsyncTask existingTask = findIdempotentTask(userId, dto.getTaskType(), dto.getBizId());
         if (existingTask != null) {
@@ -102,14 +115,29 @@ public class AsyncTaskServiceImpl implements AsyncTaskService {
         Long userId = SecurityUtils.getUserId();
         log.info("[method=getActiveTask] 查询活跃任务 userId={} taskType={} bizId={}", userId, taskType, bizId);
 
-        SysAsyncTask task = taskMapper.selectOne(Wrappers.<SysAsyncTask>lambdaQuery()
+        LambdaQueryWrapper<SysAsyncTask> wrapper = Wrappers.<SysAsyncTask>lambdaQuery()
                 .eq(SysAsyncTask::getUserId, userId)
-                .eq(SysAsyncTask::getTaskType, taskType)
-                .eq(SysAsyncTask::getBizId, bizId)
                 .in(SysAsyncTask::getStatus, AsyncTaskStatus.PENDING, AsyncTaskStatus.RUNNING)
                 .orderByDesc(SysAsyncTask::getCreatedAt)
-                .last("LIMIT 1"));
+                .last("LIMIT 1");
 
+        if (StringUtils.hasText(taskType)) {
+            wrapper.eq(SysAsyncTask::getTaskType, taskType);
+        }
+        if (StringUtils.hasText(bizId)) {
+            wrapper.eq(SysAsyncTask::getBizId, bizId);
+        }
+
+        SysAsyncTask task = taskMapper.selectOne(wrapper);
+        if (task == null) {
+            return null;
+        }
+
+        // 僵尸超时自动判定与兜底清理
+        if (isStaleTask(task)) {
+            healStaleTask(task);
+            return null;
+        }
         return AsyncTaskVO.fromEntity(task);
     }
 
@@ -123,6 +151,10 @@ public class AsyncTaskServiceImpl implements AsyncTaskService {
         if (task == null) {
             log.warn("[method=getTaskStatus] 任务不存在或越权访问 userId={} taskId={}", userId, taskId);
             throw new ResourceNotFoundException("AsyncTask", taskId);
+        }
+
+        if (isStaleTask(task)) {
+            healStaleTask(task);
         }
         return buildStatusVO(task);
     }
@@ -150,12 +182,77 @@ public class AsyncTaskServiceImpl implements AsyncTaskService {
         return emitter;
     }
 
+    @Override
+    public List<AsyncTaskVO> listRecentTasks(int limit) {
+        Long userId = SecurityUtils.getUserId();
+        int safeLimit = Math.max(1, Math.min(limit, 50));
+        log.info("[method=listRecentTasks] 查询用户最近任务列表 userId={} limit={}", userId, safeLimit);
+
+        List<SysAsyncTask> list = taskMapper.selectList(Wrappers.<SysAsyncTask>lambdaQuery()
+                .eq(SysAsyncTask::getUserId, userId)
+                .orderByDesc(SysAsyncTask::getCreatedAt)
+                .last("LIMIT " + safeLimit));
+
+        if (list == null || list.isEmpty()) {
+            return Collections.emptyList();
+        }
+        return list.stream().map(AsyncTaskVO::fromEntity).toList();
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public AsyncTaskStatusVO cancelTask(String taskId) {
+        Long userId = SecurityUtils.getUserId();
+        SysAsyncTask task = taskMapper.selectOne(Wrappers.<SysAsyncTask>lambdaQuery()
+                .eq(SysAsyncTask::getId, taskId)
+                .eq(SysAsyncTask::getUserId, userId));
+
+        if (task == null) {
+            throw new ResourceNotFoundException("AsyncTask", taskId);
+        }
+        if (isTerminalStatus(task.getStatus())) {
+            return buildStatusVO(task);
+        }
+
+        task.setStatus(AsyncTaskStatus.FAILED);
+        task.setCurrentStage("CANCELLED");
+        task.setErrorMsg("用户主动取消任务");
+        task.setUpdatedAt(LocalDateTime.now());
+        taskMapper.updateById(task);
+
+        broadcaster.broadcast(taskId, new AsyncTaskEventVO()
+                .setTaskId(taskId)
+                .setStatus(AsyncTaskStatus.FAILED)
+                .setStage("CANCELLED")
+                .setProgress(task.getProgress())
+                .setErrorMsg("用户主动取消任务"));
+        broadcaster.complete(taskId);
+        log.info("[method=cancelTask] 用户成功取消任务 userId={} taskId={}", userId, taskId);
+        return buildStatusVO(task);
+    }
+
     private AsyncTaskType validateTaskType(String taskType) {
         AsyncTaskType type = AsyncTaskType.fromCode(taskType);
         if (type == null) {
             throw new ParamInvalidException("不支持的任务类型: " + taskType);
         }
         return type;
+    }
+
+    private void acquireConcurrentLock(Long userId, String taskType, String bizId) {
+        String lockKey = LOCK_PREFIX + userId + ":" + taskType + ":" + bizId;
+        try {
+            Boolean acquired = redis.opsForValue().setIfAbsent(lockKey, "1", Duration.ofSeconds(3));
+            if (Boolean.FALSE.equals(acquired)) {
+                log.warn("[method=acquireConcurrentLock] 并发重复提交，等待已有任务完成 userId={} taskType={} bizId={}",
+                        userId, taskType, bizId);
+                Thread.sleep(100);
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (Exception e) {
+            log.debug("[method=acquireConcurrentLock] Redis 加锁降级", e);
+        }
     }
 
     private void validateResourceOwnership(Long userId, AsyncTaskType type, String bizId, Map<String, Object> params) {
@@ -178,15 +275,22 @@ public class AsyncTaskServiceImpl implements AsyncTaskService {
     }
 
     private void checkJobMatchOwnership(Long userId, String bizId, Map<String, Object> params) {
-        checkResumeOwnership(userId, bizId);
-        if (params != null && params.containsKey("jobId")) {
-            Object jobIdObj = params.get("jobId");
-            if (jobIdObj != null) {
-                Long jobId = parseId(String.valueOf(jobIdObj), "params.jobId");
-                Job job = jobMapper.selectById(jobId);
-                if (job == null || !userId.equals(job.getUserId())) {
-                    throw new ResourceNotFoundException("Job", jobId);
-                }
+        String resumeIdStr;
+        String jobIdStr;
+        if (bizId.contains(":")) {
+            String[] parts = bizId.split(":", 2);
+            resumeIdStr = parts[0];
+            jobIdStr = parts[1];
+        } else {
+            resumeIdStr = bizId;
+            jobIdStr = params != null && params.get("jobId") != null ? String.valueOf(params.get("jobId")) : null;
+        }
+        checkResumeOwnership(userId, resumeIdStr);
+        if (StringUtils.hasText(jobIdStr)) {
+            Long jobId = parseId(jobIdStr, "jobId");
+            Job job = jobMapper.selectById(jobId);
+            if (job == null || !userId.equals(job.getUserId())) {
+                throw new ResourceNotFoundException("Job", jobId);
             }
         }
     }
@@ -267,6 +371,23 @@ public class AsyncTaskServiceImpl implements AsyncTaskService {
 
     private boolean isTerminalStatus(String status) {
         return AsyncTaskStatus.SUCCESS.equals(status) || AsyncTaskStatus.FAILED.equals(status);
+    }
+
+    private boolean isStaleTask(SysAsyncTask task) {
+        if (isTerminalStatus(task.getStatus())) {
+            return false;
+        }
+        return task.getCreatedAt() != null &&
+                task.getCreatedAt().isBefore(LocalDateTime.now().minusMinutes(STALE_TASK_MINUTES));
+    }
+
+    private void healStaleTask(SysAsyncTask task) {
+        log.warn("[method=healStaleTask] 任务已超时，自动执行自愈置为 FAILED taskId={}", task.getId());
+        task.setStatus(AsyncTaskStatus.FAILED);
+        task.setCurrentStage("TIMED_OUT");
+        task.setErrorMsg("任务执行超时已终止，请重新发起");
+        task.setUpdatedAt(LocalDateTime.now());
+        taskMapper.updateById(task);
     }
 
     private void sendTerminalEvent(SseEmitter emitter, SysAsyncTask task) {

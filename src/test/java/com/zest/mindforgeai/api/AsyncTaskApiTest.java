@@ -16,6 +16,7 @@ import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
 
@@ -182,5 +183,56 @@ class AsyncTaskApiTest extends AbstractApiTest {
         assertThat(resp.getHeaders().getContentType()).isNotNull();
         assertThat(resp.getHeaders().getContentType().isCompatibleWith(MediaType.TEXT_EVENT_STREAM)).isTrue();
         assertThat(resp.getBody()).contains("task_event");
+    }
+
+    @Test
+    @DisplayName("最近任务列表接口：正确返回当前用户的任务列表，空数据返回空列表")
+    void listRecentTasksReturnsArray() {
+        jdbc.update("""
+                INSERT INTO sys_async_task (id, user_id, task_type, biz_id, status, progress, current_stage, created_at, updated_at)
+                VALUES ('task_recent_1', ?, 'RESUME_OPTIMIZE', ?, 'SUCCESS', 100, 'COMPLETED', NOW(), NOW())
+                """, userId(USER_NAME), String.valueOf(resumeId));
+
+        ApiResult res = get("/app/tasks/recent?limit=5", token).assertSuccess();
+        assertThat(res.data().isArray()).isTrue();
+        assertThat(res.data().size()).isGreaterThanOrEqualTo(1);
+        assertThat(res.data().get(0).get("taskId").asText()).isEqualTo("task_recent_1");
+    }
+
+    @Test
+    @DisplayName("主动取消慢任务：将 RUNNING/PENDING 任务置为 FAILED 并终止 SSE")
+    void cancelTaskUpdatesStatusToFailed() {
+        jdbc.update("""
+                INSERT INTO sys_async_task (id, user_id, task_type, biz_id, status, progress, current_stage, created_at, updated_at)
+                VALUES ('task_cancel_1', ?, 'RESUME_OPTIMIZE', ?, 'RUNNING', 30, 'OPTIMIZING', NOW(), NOW())
+                """, userId(USER_NAME), String.valueOf(resumeId));
+
+        ApiResult cancelResult = post("/app/tasks/task_cancel_1/cancel", token, null).assertSuccess();
+        assertThat(cancelResult.str("status")).isEqualTo(AsyncTaskStatus.FAILED);
+        assertThat(cancelResult.str("currentStage")).isEqualTo("CANCELLED");
+        assertThat(cancelResult.str("errorMsg")).isEqualTo("用户主动取消任务");
+
+        String statusInDb = jdbc.queryForObject(
+                "SELECT status FROM sys_async_task WHERE id = 'task_cancel_1'", String.class);
+        assertThat(statusInDb).isEqualTo(AsyncTaskStatus.FAILED);
+    }
+
+    @Test
+    @DisplayName("僵尸超时自愈：超过 10 分钟未完成的任务在查询时自动标记 FAILED 并释放活跃态")
+    void staleTaskAutoHealsToFailed() {
+        LocalDateTime twentyMinutesAgo = LocalDateTime.now().minusMinutes(20);
+        jdbc.update("""
+                INSERT INTO sys_async_task (id, user_id, task_type, biz_id, status, progress, current_stage, created_at, updated_at)
+                VALUES ('task_stale_1', ?, 'RESUME_OPTIMIZE', ?, 'RUNNING', 20, 'OPTIMIZING', ?, ?)
+                """, userId(USER_NAME), String.valueOf(resumeId), twentyMinutesAgo, twentyMinutesAgo);
+
+        // getActiveTask 检测到超时应将其自愈并返回 null
+        ApiResult activeRes = get("/app/tasks/active?taskType=RESUME_OPTIMIZE&bizId=" + resumeId, token).assertSuccess();
+        assertThat(activeRes.isDataNull()).isTrue();
+
+        // 状态接口查询应返回已自愈的 FAILED 状态
+        ApiResult statusRes = get("/app/tasks/task_stale_1/status", token).assertSuccess();
+        assertThat(statusRes.str("status")).isEqualTo(AsyncTaskStatus.FAILED);
+        assertThat(statusRes.str("errorMsg")).contains("超时");
     }
 }

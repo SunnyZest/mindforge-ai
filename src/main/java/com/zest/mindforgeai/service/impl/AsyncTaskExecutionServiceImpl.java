@@ -147,10 +147,15 @@ public class AsyncTaskExecutionServiceImpl implements AsyncTaskExecutionService 
             String[] parts = bizId.split(":", 2);
             resumeId = parts[0];
             jobId = parts[1];
+        } else if (params != null && params.get("jobId") != null) {
+            resumeId = bizId;
+            jobId = String.valueOf(params.get("jobId"));
+        } else if (params != null && params.get("resumeId") != null) {
+            resumeId = String.valueOf(params.get("resumeId"));
+            jobId = bizId;
         } else {
             resumeId = bizId;
-            jobId = params != null && params.get("jobId") != null
-                    ? String.valueOf(params.get("jobId")) : null;
+            jobId = null;
         }
         if (!StringUtils.hasText(jobId)) {
             throw new ParamInvalidException("岗位匹配分析缺少目标职位ID");
