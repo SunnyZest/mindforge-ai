@@ -61,12 +61,11 @@ public class LocalFileStorageServiceImpl implements FileStorageService {
 
         Path targetPath = resolveSafePath(objectKey);
         try {
-            if (targetPath.getParent() != null) {
-                Files.createDirectories(targetPath.getParent());
+            Path parentPath = targetPath.getParent();
+            if (parentPath != null) {
+                Files.createDirectories(parentPath);
             }
-            java.io.File diskFile = targetPath.getParent() != null
-                    ? targetPath.getParent().toFile()
-                    : targetPath.toFile();
+            java.io.File diskFile = (parentPath != null) ? parentPath.toFile() : targetPath.toFile();
             long usableSpace = diskFile.getUsableSpace();
             long minFreeBytes = props.getLocal().getMinFreeSpaceMb() * 1024 * 1024;
             if (usableSpace > 0 && (usableSpace - content.length) < minFreeBytes) {

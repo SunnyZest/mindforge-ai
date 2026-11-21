@@ -83,7 +83,9 @@ public class LocalFileController {
                 contentType = MediaType.APPLICATION_OCTET_STREAM_VALUE;
             }
             MediaType mediaType = MediaType.parseMediaType(contentType);
-            String disposition = "inline; filename=\"" + filePath.getFileName().toString() + "\"";
+            Path fileName = filePath.getFileName();
+            String fileNameStr = (fileName != null) ? fileName.toString() : "file";
+            String disposition = "inline; filename=\"" + fileNameStr + "\"";
 
             if (StringUtils.hasText(rangeHeader) && rangeHeader.startsWith("bytes=")) {
                 try {
