@@ -36,7 +36,7 @@ MYSQL_PORT="${MYSQL_PORT:-3306}"
 MYSQL_ROOT_USER="${MYSQL_ROOT_USER:-root}"
 MYSQL_ROOT_PASSWORD="${MYSQL_ROOT_PASSWORD:-}"
 TEST_DB="${TEST_DB:-mindforge_test}"
-SCHEMA_FILE="${SCHEMA_FILE:-mindforge-schema.sql}"
+SCHEMA_FILE="${SCHEMA_FILE:-script/sql/mindforge-schema.sql}"
 APP_CONFIG="${APP_CONFIG:-src/main/resources/application-dev.yml}"
 
 if [ -z "$MYSQL_ROOT_PASSWORD" ]; then

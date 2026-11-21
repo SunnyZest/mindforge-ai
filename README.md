@@ -162,8 +162,10 @@ mindforge-ai/
 │   └── task/                    # 定时调度任务（数据归档、孤儿任务自愈、超时熔断、日程提醒）
 ├── src/main/resources/          # 配置文件（application.yml、环境隔离配置与 Mapper XML）
 ├── src/test/java/               # 完整自动化测试工程套件（638+ 用例）
+├── script/sql/                  # 数据库初始化建表与历史增量迁移 SQL 脚本
+│   ├── mindforge-schema.sql     # 数据库全量初始化建表与初始种子数据脚本
+│   └── mindforge-增量变更.sql   # 数据库增量版本升级脚本
 ├── docs/                        # 项目高清架构图与交互插图
-├── mindforge-schema.sql         # 数据库初始化建表与初始种子数据脚本
 ├── docker-compose.yml           # 全栈容器化编排文件
 └── pom.xml                      # Maven 依赖清单
 ```
@@ -218,7 +220,7 @@ docker compose up -d --build
 mysql -uroot -p -e "CREATE DATABASE mindforge DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;"
 
 # 导入全量数据表结构与预置种子数据
-mysql -uroot -p mindforge < mindforge-schema.sql
+mysql -uroot -p mindforge < script/sql/mindforge-schema.sql
 ```
 
 #### 步骤二：启动 Java 后端服务（默认端口 `:8080`）

@@ -69,7 +69,7 @@ jobs:
           CID=$(docker ps --filter publish=3306 --format '{{.ID}}' | head -n 1)
           # schema 里写的是 CREATE DATABASE/USE `mindforge`，测试库需要换成 mindforge_test，
           # 否则会把测试数据灌进开发库（AbstractApiTest 会 DELETE 业务表）。
-          sed 's/`mindforge`/`mindforge_test`/g' mindforge-schema.sql \
+          sed 's/`mindforge`/`mindforge_test`/g' script/sql/mindforge-schema.sql \
             | docker exec -i "$CID" mysql -uroot -proot
           TABLES=$(docker exec -i "$CID" mysql -uroot -proot -N -e \
             "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='mindforge_test';")

@@ -6,7 +6,7 @@
 --   在空库上执行一次，就能得到和当前开发库完全一致的结构。
 --
 -- 【用法】
---   mysql -h 127.0.0.1 -P 3306 -uroot -p < mindforge-schema.sql
+--   mysql -h 127.0.0.1 -P 3306 -uroot -p < script/sql/mindforge-schema.sql
 --
 -- 【两个文件的分工】
 --   本文件        —— 只负责「空库一键建库」，整份可以直接执行
@@ -910,7 +910,7 @@ INSERT INTO `sys_user_role` (`id`, `user_id`, `role_id`) VALUES (1, 1, 3), (2, 2
 -- 变更历史不在这里 —— 见 mindforge-增量变更.sql
 --
 -- 本文件只负责【空库一键建库】，可整份直接执行：
---   mysql -h 127.0.0.1 -P 3306 -uroot -p < mindforge-schema.sql
+--   mysql -h 127.0.0.1 -P 3306 -uroot -p < script/sql/mindforge-schema.sql
 --
 -- 老库升级（补齐后期新增的列 / 索引 / 权限码）看 mindforge-增量变更.sql：
 -- 那边按时间倒序列出每条变更，并写明「为什么改」。
