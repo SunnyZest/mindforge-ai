@@ -149,38 +149,6 @@ class UserProfileApiTest extends AbstractApiTest {
         put(PROFILE, null, Map.of("nickname", "x")).assertHttpStatus(401);
     }
 
-    // ------------------------------------------------------------ 公开信息
-
-    @Test
-    @DisplayName("公开信息只给 id/用户名/昵称/头像 —— 邮箱手机号一律不给")
-    void publicProfileIsWhitelisted() {
-        jdbc.update("UPDATE `user` SET phone = '13800000000' WHERE id = ?", myUserId);
-
-        var data = get("/app/users/" + myUserId, token).assertSuccess().data();
-
-        assertThat(data.path("id").asText()).isEqualTo(String.valueOf(myUserId));
-        assertThat(data.path("username").asText()).isEqualTo(USER_NAME);
-        assertThat(data.path("nickname").isNull()).isFalse();
-        // 关键：这些字段一个都不能出现
-        assertThat(data.path("email").isMissingNode()).isTrue();
-        assertThat(data.path("phone").isMissingNode()).isTrue();
-        assertThat(data.path("status").isMissingNode()).isTrue();
-        assertThat(data.path("createdAt").isMissingNode()).isTrue();
-    }
-
-    @Test
-    @DisplayName("别人也能看（这是公开页）—— 但只能看到白名单字段")
-    void publicProfileIsVisibleToAnyone() {
-        var data = get("/app/users/" + myUserId, loginAs("profile_reader")).assertSuccess().data();
-        assertThat(data.path("username").asText()).isEqualTo(USER_NAME);
-    }
-
-    @Test
-    @DisplayName("用户不存在 → 40401")
-    void publicProfileOfMissingUserIsNotFound() {
-        get("/app/users/999999", token).assertCode(ErrorCode.USER_NOT_FOUND.getCode());
-    }
-
     // ------------------------------------------------------------ 改密码
 
     private record PwAccount(String token, Long userId) {

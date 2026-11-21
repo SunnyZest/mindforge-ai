@@ -11,7 +11,6 @@ import com.zest.mindforgeai.pojo.dto.UserProfileUpdateDTO;
 import com.zest.mindforgeai.pojo.entity.SysFile;
 import com.zest.mindforgeai.pojo.entity.User;
 import com.zest.mindforgeai.pojo.vo.UserProfileVO;
-import com.zest.mindforgeai.pojo.vo.UserPublicVO;
 import com.zest.mindforgeai.service.AuditService;
 import com.zest.mindforgeai.service.FileService;
 import com.zest.mindforgeai.service.LoginAttemptService;
@@ -205,15 +204,6 @@ public class UserProfileServiceImpl extends ServiceImpl<UserMapper, User>
         auditService.recordSuccess(AuditConstants.ACTION_USER_CHANGE_PASSWORD,
                 AuditConstants.RESOURCE_USER, String.valueOf(userId),
                 Map.of("note", "已撤销该用户全部 refreshToken"));
-    }
-
-    @Override
-    public UserPublicVO getPublicProfile(Long userId) {
-        User user = getById(userId);
-        if (user == null) {
-            throw new BizException(ErrorCode.USER_NOT_FOUND);
-        }
-        return UserPublicVO.of(user);
     }
 
     /* ---------- 内部工具 ---------- */

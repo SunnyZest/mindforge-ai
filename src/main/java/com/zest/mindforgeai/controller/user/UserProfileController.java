@@ -3,7 +3,6 @@ package com.zest.mindforgeai.controller.user;
 import com.zest.mindforgeai.common.result.Result;
 import com.zest.mindforgeai.pojo.dto.UserProfileUpdateDTO;
 import com.zest.mindforgeai.pojo.vo.UserProfileVO;
-import com.zest.mindforgeai.pojo.vo.UserPublicVO;
 import com.zest.mindforgeai.service.UserProfileService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -76,21 +75,4 @@ public class UserProfileController {
     public Result<UserProfileVO> uploadAvatar(@RequestPart("file") MultipartFile file) {
         return Result.success(userProfileService.uploadAvatar(file));
     }
-
-    /**
-     * 用户公开信息。
-     * <p>
-     * 只返回 id / 用户名 / 昵称 / 头像 —— 邮箱、手机号、状态这些不给。
-     * 因为路径里的 id 是别人可以随便猜的，返回什么就等于泄漏什么。
-     *
-     * @deprecated 当前前端 UI 统一使用 {@code /app/user/profile} 获取当前登录用户信息，
-     * 暂无公开主页消费场景，保留该端点以兼容测试与未来多用户协同。
-     */
-    @Deprecated(since = "2026-11-21")
-    @Operation(summary = "用户公开信息（暂无前端消费，标记废弃）")
-    @GetMapping("/users/{id}")
-    public Result<UserPublicVO> publicProfile(@PathVariable Long id) {
-        return Result.success(userProfileService.getPublicProfile(id));
-    }
-
 }

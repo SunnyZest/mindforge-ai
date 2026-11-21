@@ -3,7 +3,6 @@ package com.zest.mindforgeai.service;
 import com.zest.mindforgeai.pojo.dto.ChangePasswordDTO;
 import com.zest.mindforgeai.pojo.dto.UserProfileUpdateDTO;
 import com.zest.mindforgeai.pojo.vo.UserProfileVO;
-import com.zest.mindforgeai.pojo.vo.UserPublicVO;
 
 /**
  * 用户自己的资料。
@@ -46,11 +45,4 @@ public interface UserProfileService {
      * 修改当前登录用户的密码（带客户端 IP，支持防爆破锁定）。
      */
     void changePassword(ChangePasswordDTO dto, String clientIp);
-
-    /**
-     * 用户公开信息（仅 id / username / nickname / avatarUrl）。
-     * <p>
-     * 这个接口的 id 是别人可以随便猜的，所以只返回能公开的字段。
-     */
-    UserPublicVO getPublicProfile(Long userId);
 }
