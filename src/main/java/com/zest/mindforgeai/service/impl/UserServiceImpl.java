@@ -49,6 +49,7 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
     private final VerificationCodeService verificationCodeService;
     private final RefreshTokenService refreshTokenService;
     private final AuditService auditService;
+    private final com.zest.mindforgeai.security.UserAuthCacheService userAuthCacheService;
 
     public UserServiceImpl(PasswordEncoder passwordEncoder,
                            UserRoleMapper userRoleMapper,
@@ -56,7 +57,8 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
                            PermissionMapper permissionMapper,
                            VerificationCodeService verificationCodeService,
                            RefreshTokenService refreshTokenService,
-                           AuditService auditService) {
+                           AuditService auditService,
+                           com.zest.mindforgeai.security.UserAuthCacheService userAuthCacheService) {
         this.passwordEncoder = passwordEncoder;
         this.userRoleMapper = userRoleMapper;
         this.roleMapper = roleMapper;
@@ -64,6 +66,7 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
         this.verificationCodeService = verificationCodeService;
         this.refreshTokenService = refreshTokenService;
         this.auditService = auditService;
+        this.userAuthCacheService = userAuthCacheService;
     }
 
     @Override
@@ -172,6 +175,7 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
                 .setUpdatedAt(LocalDateTime.now()));
 
         refreshTokenService.revokeAll(user.getId());
+        userAuthCacheService.evict(user.getId());
 
         auditService.recordSuccess(AuditConstants.ACTION_USER_RESET_PASSWORD,
                 AuditConstants.RESOURCE_USER, String.valueOf(user.getId()),
