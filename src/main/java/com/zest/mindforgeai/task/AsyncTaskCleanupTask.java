@@ -31,10 +31,14 @@ public class AsyncTaskCleanupTask {
 
     private final SysAsyncTaskMapper taskMapper;
     private final UserAiTaskMapper userTaskMapper;
+    private final com.zest.mindforgeai.common.lock.DistributedLockTemplate lockTemplate;
 
-    public AsyncTaskCleanupTask(SysAsyncTaskMapper taskMapper, UserAiTaskMapper userTaskMapper) {
+    public AsyncTaskCleanupTask(SysAsyncTaskMapper taskMapper,
+                                UserAiTaskMapper userTaskMapper,
+                                com.zest.mindforgeai.common.lock.DistributedLockTemplate lockTemplate) {
         this.taskMapper = taskMapper;
         this.userTaskMapper = userTaskMapper;
+        this.lockTemplate = lockTemplate;
     }
 
     /**
@@ -64,31 +68,33 @@ public class AsyncTaskCleanupTask {
     }
 
     /**
-     * 每 5 分钟巡检一次超时僵尸任务。
+     * 每 5 分钟巡检一次超时僵尸任务（基于 Redis 分布式排他锁防多节点并发竞争）。
      */
     @Scheduled(fixedDelay = 300_000, initialDelay = 60_000)
     public void cleanupTimedOutTasks() {
-        try {
-            LocalDateTime threshold = LocalDateTime.now().minusMinutes(TIMEOUT_MINUTES);
-            int updated = taskMapper.update(null, Wrappers.<SysAsyncTask>lambdaUpdate()
-                    .in(SysAsyncTask::getStatus, AsyncTaskStatus.PENDING, AsyncTaskStatus.RUNNING)
-                    .lt(SysAsyncTask::getCreatedAt, threshold)
-                    .set(SysAsyncTask::getStatus, AsyncTaskStatus.FAILED)
-                    .set(SysAsyncTask::getErrorMsg, "任务执行超时已自动终止，请重新发起")
-                    .set(SysAsyncTask::getUpdatedAt, LocalDateTime.now()));
+        lockTemplate.executeWithLock("mf:lock:task:async-cleanup", java.time.Duration.ofSeconds(30), () -> {
+            try {
+                LocalDateTime threshold = LocalDateTime.now().minusMinutes(TIMEOUT_MINUTES);
+                int updated = taskMapper.update(null, Wrappers.<SysAsyncTask>lambdaUpdate()
+                        .in(SysAsyncTask::getStatus, AsyncTaskStatus.PENDING, AsyncTaskStatus.RUNNING)
+                        .lt(SysAsyncTask::getCreatedAt, threshold)
+                        .set(SysAsyncTask::getStatus, AsyncTaskStatus.FAILED)
+                        .set(SysAsyncTask::getErrorMsg, "任务执行超时已自动终止，请重新发起")
+                        .set(SysAsyncTask::getUpdatedAt, LocalDateTime.now()));
 
-            int userUpdated = userTaskMapper.update(null, Wrappers.<UserAiTask>lambdaUpdate()
-                    .eq(UserAiTask::getStatus, "RUNNING")
-                    .lt(UserAiTask::getCreatedAt, threshold)
-                    .set(UserAiTask::getStatus, "FAILED")
-                    .set(UserAiTask::getErrorMessage, "任务执行超时已自动终止，请重新发起")
-                    .set(UserAiTask::getFinishedAt, LocalDateTime.now()));
+                int userUpdated = userTaskMapper.update(null, Wrappers.<UserAiTask>lambdaUpdate()
+                        .eq(UserAiTask::getStatus, "RUNNING")
+                        .lt(UserAiTask::getCreatedAt, threshold)
+                        .set(UserAiTask::getStatus, "FAILED")
+                        .set(UserAiTask::getErrorMessage, "任务执行超时已自动终止，请重新发起")
+                        .set(UserAiTask::getFinishedAt, LocalDateTime.now()));
 
-            if (updated > 0 || userUpdated > 0) {
-                log.warn("[method=cleanupTimedOutTasks] 巡检清理超时慢任务 sys={} user={}", updated, userUpdated);
+                if (updated > 0 || userUpdated > 0) {
+                    log.warn("[method=cleanupTimedOutTasks] 巡检清理超时慢任务 sys={} user={}", updated, userUpdated);
+                }
+            } catch (Exception e) {
+                log.error("[method=cleanupTimedOutTasks] 巡检清理超时慢任务失败", e);
             }
-        } catch (Exception e) {
-            log.error("[method=cleanupTimedOutTasks] 巡检清理超时慢任务失败", e);
-        }
+        });
     }
 }

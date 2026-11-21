@@ -59,6 +59,16 @@ public class StorageProperties {
          * 签名密钥（HMAC-SHA256），用于本地预签名 URL 防伪造与防篡改。
          */
         private String secretKey = "mindforge-local-storage-secret-key-salt";
+
+        /**
+         * 最小可用磁盘配额阈值（MB），低于该阈值时拒绝新文件写入以防磁盘被恶意写满，默认 100MB。
+         */
+        private long minFreeSpaceMb = 100;
+
+        /**
+         * 单文件最大上传限制（MB），默认 50MB。
+         */
+        private long maxFileSizeMb = 50;
     }
 
     @Data

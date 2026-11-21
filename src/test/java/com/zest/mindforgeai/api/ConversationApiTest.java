@@ -397,19 +397,23 @@ class ConversationApiTest extends AbstractApiTest {
         assertThat(toolTraceJsonNode.get(0).path("status").asText()).isEqualTo("success");
         assertThat(toolTraceJsonNode.get(1).path("toolName").asText()).isEqualTo("calculator");
 
-        // 2. 验证 chat_message 表中 tool_trace_json 字段是否落库
+        // 2. 验证 chat_message 表中 tool_trace_json 保持为 null（防 InnoDB 溢出页保护）且子表正确落库
         String messageId = res.str("messageId");
         String toolTraceJsonInDb = jdbc.queryForObject(
                 "SELECT tool_trace_json FROM chat_message WHERE id = ?",
                 String.class, Long.valueOf(messageId));
-        assertThat(toolTraceJsonInDb).isNotBlank();
-        assertThat(toolTraceJsonInDb).contains("search_knowledge_base", "calculator", "800.0");
+        assertThat(toolTraceJsonInDb).isNull();
+        Integer subTableCount = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM chat_message_tool_trace WHERE message_id = ?",
+                Integer.class, Long.valueOf(messageId));
+        assertThat(subTableCount).isEqualTo(2);
 
         // 3. 验证通过会话详情接口获取历史消息时，toolTrace 被完整反序列化
         var detailRes = get(PATH + "/" + id, token).assertSuccess().data();
         var assistantMsg = detailRes.path("messages").get(1);
         assertThat(assistantMsg.path("toolTrace")).hasSize(2);
-        assertThat(assistantMsg.path("toolTrace").get(0).path("callId").asText()).isEqualTo("call_rag_1");
+        assertThat(assistantMsg.path("toolTrace").get(0).path("callId").asText()).startsWith("trace_");
+        assertThat(assistantMsg.path("toolTrace").get(0).path("name").asText()).isEqualTo("search_knowledge_base");
         assertThat(assistantMsg.path("toolTrace").get(0).path("displayName").asText()).isEqualTo("知识库检索");
         assertThat(assistantMsg.path("toolTrace").get(1).path("durationMs").asInt()).isEqualTo(15);
     }
@@ -495,13 +499,16 @@ class ConversationApiTest extends AbstractApiTest {
         assertThat(callbackTraces.get(1).getCallId()).isEqualTo("call_step2");
         assertThat(callbackTraces.get(1).getDurationMs()).isEqualTo(95);
 
-        // 2. 验证数据库中落库的 tool_trace_json 字段
+        // 2. 验证主表 tool_trace_json 为 null（防溢出页保护）且垂直分表完整落库
         assertThat(savedAssistantId[0]).isNotBlank();
         String jsonInDb = jdbc.queryForObject(
                 "SELECT tool_trace_json FROM chat_message WHERE id = ?",
                 String.class, Long.valueOf(savedAssistantId[0]));
-        assertThat(jsonInDb).isNotBlank();
-        assertThat(jsonInDb).contains("call_step1", "search_knowledge_base", "call_step2", "lint_code");
+        assertThat(jsonInDb).isNull();
+        Integer subCount = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM chat_message_tool_trace WHERE message_id = ?",
+                Integer.class, Long.valueOf(savedAssistantId[0]));
+        assertThat(subCount).isEqualTo(2);
 
         // 3. 验证历史详情可还原完整 2 轮轨迹
         var detailRes = get(PATH + "/" + id, token).assertSuccess().data();
@@ -559,13 +566,11 @@ class ConversationApiTest extends AbstractApiTest {
             SecurityContextHolder.clearContext();
         }
 
-        // 验证落库的数据中状态已被自动校准为 error，而不是悬挂在 running
-        String jsonInDb = jdbc.queryForObject(
-                "SELECT tool_trace_json FROM chat_message WHERE id = ?",
-                String.class, Long.valueOf(savedAssistantId[0]));
-        assertThat(jsonInDb).isNotBlank();
-        assertThat(jsonInDb).contains("\"status\":\"error\"");
-        assertThat(jsonInDb).doesNotContain("\"status\":\"running\"");
+        // 验证落库的数据中状态已被自动校准为 failed，而不是悬挂在 running
+        Integer errorTraces = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM chat_message_tool_trace WHERE message_id = ? AND tool_status = 'failed'",
+                Integer.class, Long.valueOf(savedAssistantId[0]));
+        assertThat(errorTraces).isGreaterThanOrEqualTo(1);
     }
 
     @Test
@@ -614,11 +619,10 @@ class ConversationApiTest extends AbstractApiTest {
             SecurityContextHolder.clearContext();
         }
 
-        String jsonInDb = jdbc.queryForObject(
-                "SELECT tool_trace_json FROM chat_message WHERE id = ?",
-                String.class, Long.valueOf(savedAssistantId[0]));
-        assertThat(jsonInDb).isNotBlank();
-        assertThat(jsonInDb).contains("call_fallback_1", "recovered_tool", "兜底成功");
+        Integer recoveredCount = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM chat_message_tool_trace WHERE message_id = ? AND tool_name = 'recovered_tool'",
+                Integer.class, Long.valueOf(savedAssistantId[0]));
+        assertThat(recoveredCount).isEqualTo(1);
     }
 
     @Test

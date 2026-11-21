@@ -53,17 +53,20 @@ public class RoleServiceImpl extends ServiceImpl<RoleMapper, SysRole> implements
     private final PermissionMapper permissionMapper;
     private final AuditService auditService;
     private final RoleHierarchyService roleHierarchyService;
+    private final com.zest.mindforgeai.security.UserAuthCacheService userAuthCacheService;
 
     public RoleServiceImpl(RolePermissionMapper rolePermissionMapper,
                            UserRoleMapper userRoleMapper,
                            PermissionMapper permissionMapper,
                            AuditService auditService,
-                           RoleHierarchyService roleHierarchyService) {
+                           RoleHierarchyService roleHierarchyService,
+                           com.zest.mindforgeai.security.UserAuthCacheService userAuthCacheService) {
         this.rolePermissionMapper = rolePermissionMapper;
         this.userRoleMapper = userRoleMapper;
         this.permissionMapper = permissionMapper;
         this.auditService = auditService;
         this.roleHierarchyService = roleHierarchyService;
+        this.userAuthCacheService = userAuthCacheService;
     }
 
     @Override
@@ -230,6 +233,9 @@ public class RoleServiceImpl extends ServiceImpl<RoleMapper, SysRole> implements
 
         List<String> after = listPermissionsByIds(targetIds)
                 .stream().map(PermissionVO::getCode).toList();
+
+        // 角色权限变更后，淘汰全量用户的鉴权热点缓存，保证权限变更实时生效
+        userAuthCacheService.evictAll();
 
         log.info("分配权限 roleId={} code={}，权限数 {} -> {}",
                 roleId, role.getCode(), before.size(), after.size());

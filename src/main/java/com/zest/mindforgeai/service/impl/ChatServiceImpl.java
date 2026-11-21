@@ -136,10 +136,10 @@ public class ChatServiceImpl implements ChatService {
                 history,
                 enableAgent));
 
-        // ④ 存助手消息 + 引用（含 Agent 工具调度轨迹持久化）
+        // ④ 存助手消息 + 引用（含 Agent 工具调度轨迹独立垂直分表持久化，主表 tool_trace_json 存 null 避免 InnoDB 溢出页）
         List<ChatToolTraceVO> toolTrace = toToolTraceVOs(data.toolTrace());
         Long assistantId = saveMessage(conversationId, userId, ChatConstants.ROLE_ASSISTANT,
-                data.answer(), conversation.getModelName(), serializeToolTrace(toolTrace));
+                data.answer(), conversation.getModelName(), null);
         saveToolTraces(assistantId, toolTrace);
         List<SourceVO> sources = saveSources(assistantId, data.sources());
 
@@ -324,7 +324,7 @@ public class ChatServiceImpl implements ChatService {
 
             Long assistantId = saveMessage(conversationId, userId,
                     ChatConstants.ROLE_ASSISTANT, answer, modelName,
-                    serializeToolTrace(collectedTraces));
+                    null);
             saveToolTraces(assistantId, collectedTraces);
             List<SourceVO> sources = saveSources(assistantId, collected);
             touchConversation(conversationId);

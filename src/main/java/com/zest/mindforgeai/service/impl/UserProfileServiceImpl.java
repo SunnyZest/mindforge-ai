@@ -44,17 +44,20 @@ public class UserProfileServiceImpl extends ServiceImpl<UserMapper, User>
     private final AuditService auditService;
     private final FileService fileService;
     private final LoginAttemptService loginAttemptService;
+    private final com.zest.mindforgeai.security.UserAuthCacheService userAuthCacheService;
 
     public UserProfileServiceImpl(PasswordEncoder passwordEncoder,
                                   RefreshTokenService refreshTokenService,
                                   AuditService auditService,
                                   FileService fileService,
-                                  LoginAttemptService loginAttemptService) {
+                                  LoginAttemptService loginAttemptService,
+                                  com.zest.mindforgeai.security.UserAuthCacheService userAuthCacheService) {
         this.passwordEncoder = passwordEncoder;
         this.refreshTokenService = refreshTokenService;
         this.auditService = auditService;
         this.fileService = fileService;
         this.loginAttemptService = loginAttemptService;
+        this.userAuthCacheService = userAuthCacheService;
     }
 
     @Override
@@ -194,8 +197,9 @@ public class UserProfileServiceImpl extends ServiceImpl<UserMapper, User>
                 .setPasswordHash(passwordEncoder.encode(dto.getNewPassword()))
                 .setUpdatedAt(LocalDateTime.now()));
 
-        // ③ 撤销该用户全部 refresh token —— 密码换了，之前发出去的所有会话都该失效。
+        // ③ 撤销该用户全部 refresh token 并淘汰 Redis 鉴权缓存 —— 密码换了，之前发出去的所有会话都该失效。
         refreshTokenService.revokeAll(userId);
+        userAuthCacheService.evict(userId);
 
         // ④ 成功重置修改密码失败计数
         loginAttemptService.recordPasswordChangeSuccess(user.getUsername(), clientIp);

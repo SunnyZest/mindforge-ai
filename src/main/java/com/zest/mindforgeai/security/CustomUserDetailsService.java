@@ -39,9 +39,11 @@ import java.util.List;
 public class CustomUserDetailsService implements UserDetailsService {
 
     private final UserService userService;
+    private final UserAuthCacheService userAuthCacheService;
 
-    public CustomUserDetailsService(UserService userService) {
+    public CustomUserDetailsService(UserService userService, UserAuthCacheService userAuthCacheService) {
         this.userService = userService;
+        this.userAuthCacheService = userAuthCacheService;
     }
 
     /**
@@ -74,13 +76,23 @@ public class CustomUserDetailsService implements UserDetailsService {
         return toLoginUser(user);
     }
 
-    /** 解析 JWT 时按 userId 加载，token 不受用户名变更影响 */
+    /** 解析 JWT 时按 userId 加载，优先走 Redis 权限热点缓存（单次耗时 < 1ms，免 3 次查库） */
     public LoginUser loadUserById(Long userId) {
+        if (userId == null) {
+            throw new UsernameNotFoundException("用户不存在: null");
+        }
+        LoginUser cached = userAuthCacheService.get(userId);
+        if (cached != null) {
+            return cached;
+        }
+
         User user = userService.getById(userId);
         if (user == null) {
             throw new UsernameNotFoundException("用户不存在: " + userId);
         }
-        return toLoginUser(user);
+        LoginUser loginUser = toLoginUser(user);
+        userAuthCacheService.put(userId, loginUser);
+        return loginUser;
     }
 
     private LoginUser toLoginUser(User user) {

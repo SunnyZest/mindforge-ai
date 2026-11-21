@@ -74,6 +74,7 @@ public class AdminUserServiceImpl extends ServiceImpl<UserMapper, User> implemen
     private final RoleHierarchyService roleHierarchyService;
     private final RefreshTokenService refreshTokenService;
     private final LoginAttemptService loginAttemptService;
+    private final com.zest.mindforgeai.security.UserAuthCacheService userAuthCacheService;
 
     public AdminUserServiceImpl(UserRoleMapper userRoleMapper,
                                 RoleMapper roleMapper,
@@ -81,7 +82,8 @@ public class AdminUserServiceImpl extends ServiceImpl<UserMapper, User> implemen
                                 AuditService auditService,
                                 RoleHierarchyService roleHierarchyService,
                                 RefreshTokenService refreshTokenService,
-                                LoginAttemptService loginAttemptService) {
+                                LoginAttemptService loginAttemptService,
+                                com.zest.mindforgeai.security.UserAuthCacheService userAuthCacheService) {
         this.userRoleMapper = userRoleMapper;
         this.roleMapper = roleMapper;
         this.userService = userService;
@@ -89,6 +91,7 @@ public class AdminUserServiceImpl extends ServiceImpl<UserMapper, User> implemen
         this.roleHierarchyService = roleHierarchyService;
         this.refreshTokenService = refreshTokenService;
         this.loginAttemptService = loginAttemptService;
+        this.userAuthCacheService = userAuthCacheService;
     }
 
     @Override
@@ -253,6 +256,9 @@ public class AdminUserServiceImpl extends ServiceImpl<UserMapper, User> implemen
             refreshTokenService.revokeAll(userId);
         }
 
+        // 淘汰该用户 Redis 鉴权热点缓存，使禁用或解禁实时生效
+        userAuthCacheService.evict(userId);
+
         log.info("修改用户状态 userId={} status={}", userId, status);
     }
 
@@ -275,6 +281,9 @@ public class AdminUserServiceImpl extends ServiceImpl<UserMapper, User> implemen
         List<String> before = userService.listRoleCodes(userId);
         replaceUserRoles(userId, targetRoleIds);
         List<String> after = userService.listRoleCodes(userId);
+
+        // 角色分配后即刻淘汰该用户的鉴权热点缓存，实现零延迟生效
+        userAuthCacheService.evict(userId);
 
         log.info("[method=assignRoles] 分配角色 userId={} {} -> {}", userId, before, after);
 
@@ -380,6 +389,7 @@ public class AdminUserServiceImpl extends ServiceImpl<UserMapper, User> implemen
         //    accessToken 那一侧靠 JwtAuthenticationFilter 拦 ——
         //    用户已经查不到了，就当无效 token 处理。
         refreshTokenService.revokeAll(userId);
+        userAuthCacheService.evict(userId);
 
         log.info("管理员删除用户 userId={} username={}", userId, user.getUsername());
 

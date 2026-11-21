@@ -114,4 +114,15 @@ class LocalFileStorageServiceImplTest {
         storageService.delete(objectKey);
         assertThat(Files.exists(savedFile)).isFalse();
     }
+
+    @Test
+    @DisplayName("上传超过单文件限额时抛出业务异常")
+    void uploadExceedsMaxFileSizeThrows() {
+        props.getLocal().setMaxFileSizeMb(1);
+        byte[] largeContent = new byte[2 * 1024 * 1024];
+
+        assertThatThrownBy(() -> storageService.upload("large.zip", largeContent, "application/zip"))
+                .isInstanceOf(BizException.class)
+                .hasMessageContaining("超过单文件最大限制");
+    }
 }

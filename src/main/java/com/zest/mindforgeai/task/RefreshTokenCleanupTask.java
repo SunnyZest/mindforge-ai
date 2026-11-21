@@ -33,36 +33,39 @@ public class RefreshTokenCleanupTask {
     private static final int MAX_BATCHES = 100;
 
     private final RefreshTokenService refreshTokenService;
+    private final com.zest.mindforgeai.common.lock.DistributedLockTemplate lockTemplate;
 
-    public RefreshTokenCleanupTask(RefreshTokenService refreshTokenService) {
+    public RefreshTokenCleanupTask(RefreshTokenService refreshTokenService,
+                                   com.zest.mindforgeai.common.lock.DistributedLockTemplate lockTemplate) {
         this.refreshTokenService = refreshTokenService;
+        this.lockTemplate = lockTemplate;
     }
 
     /**
-     * 每天凌晨 3:10 清理已过期的 refresh token（cron 可通过配置覆盖）。
-     * <p>
-     * 选凌晨是避开业务高峰。
+     * 每天凌晨 3:10 清理已过期的 refresh token（基于 Redis 分布式排他锁防集群节点重复清理）。
      */
     @Scheduled(cron = "${mindforge.task.refresh-token-cleanup-cron:0 10 3 * * ?}")
     public void cleanupExpiredRefreshTokens() {
-        try {
-            int total = 0;
-            for (int i = 0; i < MAX_BATCHES; i++) {
-                int deleted = refreshTokenService.removeExpired(BATCH_SIZE);
-                total += deleted;
-                if (deleted < BATCH_SIZE) {
-                    break;      // 最后一批不满，说明已删完
+        lockTemplate.executeWithLock("mf:lock:task:token-cleanup", java.time.Duration.ofSeconds(60), () -> {
+            try {
+                int total = 0;
+                for (int i = 0; i < MAX_BATCHES; i++) {
+                    int deleted = refreshTokenService.removeExpired(BATCH_SIZE);
+                    total += deleted;
+                    if (deleted < BATCH_SIZE) {
+                        break;      // 最后一批不满，说明已删完
+                    }
                 }
-            }
 
-            if (total > 0) {
-                log.info("清理过期 refreshToken 完成，共删除 {} 条", total);
-            } else {
-                log.debug("清理过期 refreshToken：无需清理");
+                if (total > 0) {
+                    log.info("清理过期 refreshToken 完成，共删除 {} 条", total);
+                } else {
+                    log.debug("清理过期 refreshToken：无需清理");
+                }
+            } catch (Exception e) {
+                // 兜底：任务失败不影响后续调度（Spring 本身也会捕获，显式记日志更清晰）
+                log.error("清理过期 refreshToken 失败", e);
             }
-        } catch (Exception e) {
-            // 兜底：任务失败不影响后续调度（Spring 本身也会捕获，显式记日志更清晰）
-            log.error("清理过期 refreshToken 失败", e);
-        }
+        });
     }
 }

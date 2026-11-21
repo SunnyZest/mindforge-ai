@@ -48,13 +48,37 @@ public class LocalFileStorageServiceImpl implements FileStorageService {
 
     @Override
     public StoredFileVO upload(String objectKey, byte[] content, String contentType) {
+        if (content == null) {
+            content = new byte[0];
+        }
+        long maxBytes = props.getLocal().getMaxFileSizeMb() * 1024 * 1024;
+        if (maxBytes > 0 && content.length > maxBytes) {
+            log.warn("上传文件超过单文件上限 contentSize={} maxAllowed={}MB objectKey={}",
+                    content.length, props.getLocal().getMaxFileSizeMb(), objectKey);
+            throw new BizException(ErrorCode.PARAM_INVALID,
+                    "上传文件体积超过单文件最大限制 (" + props.getLocal().getMaxFileSizeMb() + "MB)");
+        }
+
         Path targetPath = resolveSafePath(objectKey);
         try {
             if (targetPath.getParent() != null) {
                 Files.createDirectories(targetPath.getParent());
             }
+            java.io.File diskFile = targetPath.getParent() != null
+                    ? targetPath.getParent().toFile()
+                    : targetPath.toFile();
+            long usableSpace = diskFile.getUsableSpace();
+            long minFreeBytes = props.getLocal().getMinFreeSpaceMb() * 1024 * 1024;
+            if (usableSpace > 0 && (usableSpace - content.length) < minFreeBytes) {
+                log.error("本地磁盘可用配额不足 usableSpace={}MB minFreeRequired={}MB objectKey={}",
+                        usableSpace / (1024 * 1024), props.getLocal().getMinFreeSpaceMb(), objectKey);
+                throw new BizException(ErrorCode.SYSTEM_ERROR, "服务器磁盘存储空间不足，已触发安全配额防护");
+            }
+
             Files.write(targetPath, content, StandardOpenOption.CREATE,
                     StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE);
+        } catch (BizException e) {
+            throw e;
         } catch (IOException e) {
             log.error("本地磁盘写入文件失败 objectKey={}", objectKey, e);
             throw new BizException(ErrorCode.SYSTEM_ERROR, "本地文件存储失败，请稍后重试");
