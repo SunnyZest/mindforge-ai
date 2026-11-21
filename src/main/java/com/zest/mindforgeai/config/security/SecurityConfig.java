@@ -58,6 +58,9 @@ public class SecurityConfig {
             "/v3/api-docs/**",
             "/swagger-ui/**",
             "/swagger-ui.html",
+            // 本地文件存储下载与静态映射（通过 HMAC 签名与安全沙箱保障）
+            "/files/download",
+            "/files/static/**",
             "/error"
     };
 

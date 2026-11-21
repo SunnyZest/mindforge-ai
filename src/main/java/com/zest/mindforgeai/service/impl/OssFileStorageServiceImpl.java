@@ -24,7 +24,7 @@ import java.util.Date;
  */
 @Slf4j
 @Service
-@ConditionalOnProperty(name = "mindforge.storage.type", havingValue = "OSS")
+@ConditionalOnProperty(name = "mindforge.storage.type", havingValue = "OSS", matchIfMissing = true)
 public class OssFileStorageServiceImpl implements FileStorageService {
 
     /** 预签名 URL 默认有效期 */

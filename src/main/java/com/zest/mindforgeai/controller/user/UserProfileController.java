@@ -82,8 +82,12 @@ public class UserProfileController {
      * <p>
      * 只返回 id / 用户名 / 昵称 / 头像 —— 邮箱、手机号、状态这些不给。
      * 因为路径里的 id 是别人可以随便猜的，返回什么就等于泄漏什么。
+     *
+     * @deprecated 当前前端 UI 统一使用 {@code /app/user/profile} 获取当前登录用户信息，
+     * 暂无公开主页消费场景，保留该端点以兼容测试与未来多用户协同。
      */
-    @Operation(summary = "用户公开信息")
+    @Deprecated(since = "2026-11-21")
+    @Operation(summary = "用户公开信息（暂无前端消费，标记废弃）")
     @GetMapping("/users/{id}")
     public Result<UserPublicVO> publicProfile(@PathVariable Long id) {
         return Result.success(userProfileService.getPublicProfile(id));

@@ -35,6 +35,32 @@ public class StorageProperties {
 
     private Oss oss = new Oss();
 
+    private Local local = new Local();
+
+    @Data
+    public static class Local {
+
+        /**
+         * 本地磁盘存储物理根目录，默认 {@code ./data/files}。
+         */
+        private String baseDir = "./data/files";
+
+        /**
+         * 本地文件服务域名或基地址前缀，默认 {@code http://localhost:8080/api}。
+         */
+        private String domain = "http://localhost:8080/api";
+
+        /**
+         * 安全下载端点路径，默认 {@code /files/download}。
+         */
+        private String downloadPath = "/files/download";
+
+        /**
+         * 签名密钥（HMAC-SHA256），用于本地预签名 URL 防伪造与防篡改。
+         */
+        private String secretKey = "mindforge-local-storage-secret-key-salt";
+    }
+
     @Data
     public static class Oss {
 
