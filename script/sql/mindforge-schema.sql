@@ -30,6 +30,11 @@
 --   mindforge-业务表建表语句.sql              只含其中 11 张表
 -- ============================================================
 
+-- ⚠️ 必须显式声明连接字符集。
+--    容器初始化时 mysql 客户端可能按 latin1 解析本文件，导致库里的中文
+--    全部变成「è¶…çº§ç®¡ç†å‘˜」这类乱码（UTF-8 字节被当 latin1 存储）。
+SET NAMES utf8mb4;
+
 CREATE DATABASE IF NOT EXISTS `mindforge`
     DEFAULT CHARACTER SET utf8mb4
     COLLATE utf8mb4_0900_ai_ci;

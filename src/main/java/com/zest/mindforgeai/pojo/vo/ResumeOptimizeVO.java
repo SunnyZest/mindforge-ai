@@ -46,6 +46,15 @@ public class ResumeOptimizeVO {
     private Boolean truncated;
 
     /**
+     * 是否命中缓存。
+     * <p>
+     * 同内容 + 同 target + 同 JD 的优化结果缓存 24 小时。命中时没有重新调用模型，
+     * 前端据此提示「24 小时内已分析过」，避免用户以为「点了没反应」。
+     */
+    @Schema(description = "是否命中 24 小时内的同内容缓存")
+    private Boolean cached;
+
+    /**
      * 单条建议。
      * <p>
      * ★ {@link #needsFact} 决定了前端该怎么展示这一条：

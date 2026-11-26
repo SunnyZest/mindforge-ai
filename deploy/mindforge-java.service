@@ -24,14 +24,14 @@ WorkingDirectory=/opt/mindforge
 # 真实密钥都在这里（chmod 600，属主 mindforge）—— 模板见 mindforge-java.env.example
 EnvironmentFile=/opt/mindforge/mindforge.env
 
-# 2核2G 内存账本（重要，别随意放大）：
-#   -Xmx640m      堆上限。Spring Boot + MyBatis 空载约 250~300MB，高峰留够余量
-#   -Xms128m      起始堆小一点，把内存还给同机的 MySQL/Redis/Python
-#   Metaspace 192m 上限：Spring 全家桶实际占用约 120~150MB，封顶防失控
-#   整个进程 RSS 峰值约 1GB。再大的话同机的 MySQL + Python 会被挤进 swap。
+# 4核4G 内存调优账本：
+#   -Xms256m -Xmx768m   堆空间给到 768MB（结合 G1GC），承载高并发与文档/简历解析绰绰有余
+#   Metaspace 256m      元空间上限设定为 256MB，防止加载类过度扩张
+#   整进程 RSS 常驻约 1.0~1.2GB，与同机 MySQL(450M)、Python AI(600M)、Redis(50M) 完美并存，留足 >1.5GB 缓冲
 ExecStart=/usr/bin/java \
-    -Xms128m -Xmx640m \
-    -XX:MaxMetaspaceSize=192m \
+    -Xms256m -Xmx768m \
+    -XX:MaxMetaspaceSize=256m \
+    -XX:+UseG1GC \
     -jar /opt/mindforge/mindforge-ai.jar \
     --spring.profiles.active=prod
 
@@ -40,9 +40,8 @@ SuccessExitStatus=143
 Restart=on-failure
 RestartSec=5
 
-# 进程内存硬上限：超过被 systemd 掐掉重启，避免 OOM 杀手随机选目标
-# （把整机拖死比这一下重启的代价大得多）
-MemoryMax=1100M
+# 进程内存硬上限：保护系统不被 OOM 导致死锁
+MemoryMax=1400M
 
 # 适度防洪：日志进 journald，由系统统一限制大小
 LogRateLimitIntervalSec=30

@@ -794,8 +794,10 @@ public class AiServiceClient {
                     ErrorCode.fromCode(envelope.code()).orElse(ErrorCode.AI_SERVICE_ERROR),
                     envelope.message());
         }
-        return new BizException(ErrorCode.AI_SERVICE_ERROR,
-                "AI 服务返回异常状态：" + status);
+        // 非约定信封：原始响应只进日志，回给用户的是 ErrorCode 自带的通用文案，
+        // 避免把上游 500 的 HTML / 堆栈片段透出到前端。
+        log.warn("AI 服务返回非约定信封：status={} body={}", status, body);
+        return new BizException(ErrorCode.AI_SERVICE_ERROR);
     }
 
     /**

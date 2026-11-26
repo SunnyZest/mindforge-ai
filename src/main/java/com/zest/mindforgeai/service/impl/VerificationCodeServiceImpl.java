@@ -137,6 +137,7 @@ public class VerificationCodeServiceImpl implements VerificationCodeService {
         } catch (RuntimeException e) {
             redis.delete(codeKey);
             redis.delete(cooldownKey);
+            refundDailyQuota(channel, target);
             throw e;
         }
 
@@ -230,6 +231,20 @@ public class VerificationCodeServiceImpl implements VerificationCodeService {
             redis.expire(dailyKey, Duration.ofDays(1));
         }
         return count == null || count <= properties.getDailyLimit();
+    }
+
+    /**
+     * 发送失败时把刚占用的每日额度退回去。
+     *
+     * <p>配额是发送前扣的。不退的话，SMTP 配置错误（比如授权码填错）会让同一个邮箱
+     * 在 24 小时内被彻底锁死 —— 用户连重试的机会都没有。
+     */
+    private void refundDailyQuota(String channel, String target) {
+        String dailyKey = VerificationConstants.dailyKey(channel, target);
+        Long left = redis.opsForValue().decrement(dailyKey);
+        if (left == null || left <= 0) {
+            redis.delete(dailyKey);
+        }
     }
 
     /** 6 位数字，前导零要保留（{@code String.format} 而不是 {@code String.valueOf}） */

@@ -43,6 +43,7 @@ import com.zest.mindforgeai.service.RecycleBinService;
 import com.zest.mindforgeai.service.ResumeService;
 import com.zest.mindforgeai.utils.SecurityUtils;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -50,7 +51,11 @@ import org.springframework.util.StringUtils;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.time.Duration;
 import java.time.LocalDateTime;
+import java.util.HexFormat;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -88,6 +93,17 @@ public class ResumeServiceImpl extends ServiceImpl<ResumeMapper, Resume> impleme
             "SUMMARY", "WORK_EXPERIENCE", "PROJECT_EXPERIENCE",
             "SKILLS", "EDUCATION", "OVERALL");
 
+    /**
+     * 简历优化结果缓存。
+     * <p>
+     * 优化是「只读建议」，同样的简历内容 + 同样的 target + 同样的 JD
+     * 反复点「重新分析」结果不会变，但每次都要等 30~60 秒。
+     * 用内容 hash 做 key：简历改了（采纳改写、重新上传）hash 自然变化，
+     * 不需要手工失效；24 小时后自动过期，避免长期占内存。
+     */
+    private static final String OPTIMIZE_CACHE_PREFIX = "mf:resume:opt:v1:";
+    private static final Duration OPTIMIZE_CACHE_TTL = Duration.ofHours(24);
+
     /** 允许前端排序的字段（白名单）—— MyBatis-Plus 的排序是拼 SQL 的，
      *  不在白名单里的字段一律 40001，绝不把它拼进 SQL。 */
     private static final Map<String, SFunction<Resume, ?>> SORTABLE = Map.of(
@@ -107,6 +123,7 @@ public class ResumeServiceImpl extends ServiceImpl<ResumeMapper, Resume> impleme
     private final KnowledgeBaseService knowledgeBaseService;
     private final TransactionTemplate transactionTemplate;
     private final RecycleBinService recycleBinService;
+    private final StringRedisTemplate redis;
 
     public ResumeServiceImpl(FileService fileService,
                              AuditService auditService,
@@ -118,7 +135,8 @@ public class ResumeServiceImpl extends ServiceImpl<ResumeMapper, Resume> impleme
                              JobService jobService,
                              KnowledgeBaseService knowledgeBaseService,
                              TransactionTemplate transactionTemplate,
-                             RecycleBinService recycleBinService) {
+                             RecycleBinService recycleBinService,
+                             StringRedisTemplate redis) {
         this.fileService = fileService;
         this.auditService = auditService;
         this.objectMapper = objectMapper;
@@ -130,6 +148,7 @@ public class ResumeServiceImpl extends ServiceImpl<ResumeMapper, Resume> impleme
         this.knowledgeBaseService = knowledgeBaseService;
         this.transactionTemplate = transactionTemplate;
         this.recycleBinService = recycleBinService;
+        this.redis = redis;
     }
 
     @Override
@@ -240,6 +259,23 @@ public class ResumeServiceImpl extends ServiceImpl<ResumeMapper, Resume> impleme
         String jobText = resolveJobText(dto == null ? null : dto.getJobId());
         String systemKbIds = knowledgeBaseService.resolveDualTrackKbIds(null);
 
+        // 先查缓存：同样的简历内容 + target + JD，结果不会变。
+        // 命中时既省掉 30~60 秒的模型生成，也省掉前面的智库检索。
+        String cacheKey = buildOptimizeCacheKey(
+                SecurityUtils.getUserId(), resume.getRawContent(), target, jobText, systemKbIds);
+        ResumeOptimizeVO cached = readOptimizeCache(cacheKey, id);
+        if (cached != null) {
+            log.info("简历优化命中缓存 resumeId={} target={} withJob={}",
+                    id, target, StringUtils.hasText(jobText));
+            auditService.recordSuccess(AuditConstants.ACTION_RESUME_OPTIMIZE,
+                    AuditConstants.RESOURCE_RESUME, String.valueOf(id),
+                    Map.of("itemCount", cached.getItems() == null ? 0 : cached.getItems().size(),
+                           "needsFactCount", cached.getNeedsFactCount() == null ? 0 : cached.getNeedsFactCount(),
+                           "withJob", StringUtils.hasText(jobText),
+                           "cached", true));
+            return cached;
+        }
+
         ResumeAnalyzeData data = aiServiceClient.analyzeResume(new ResumeAnalyzeRequest(
                 String.valueOf(SecurityUtils.getUserId()),
                 String.valueOf(id),
@@ -249,6 +285,7 @@ public class ResumeServiceImpl extends ServiceImpl<ResumeMapper, Resume> impleme
                 systemKbIds));
 
         ResumeOptimizeVO vo = toOptimizeVO(id, data);
+        writeOptimizeCache(cacheKey, vo);
 
         log.info("简历优化 resumeId={} 建议={} 条（待补事实 {} 条）对照JD={}",
                 id, vo.getItems().size(), vo.getNeedsFactCount(),
@@ -260,9 +297,59 @@ public class ResumeServiceImpl extends ServiceImpl<ResumeMapper, Resume> impleme
                 AuditConstants.RESOURCE_RESUME, String.valueOf(id),
                 Map.of("itemCount", vo.getItems().size(),
                        "needsFactCount", vo.getNeedsFactCount(),
-                       "withJob", StringUtils.hasText(jobText)));
+                       "withJob", StringUtils.hasText(jobText),
+                       "cached", false));
 
         return vo;
+    }
+
+    /** 优化结果缓存 key：用户 + 简历原文/目标/JD/知识库的 hash。 */
+    private String buildOptimizeCacheKey(Long userId, String rawContent, String target,
+                                         String jobText, String kbIds) {
+        String seed = String.join("\u0001",
+                target == null ? "" : target,
+                jobText == null ? "" : jobText,
+                kbIds == null ? "" : kbIds,
+                rawContent == null ? "" : rawContent);
+        return OPTIMIZE_CACHE_PREFIX + userId + ":" + sha256Hex(seed);
+    }
+
+    private String sha256Hex(String text) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            return HexFormat.of().formatHex(digest.digest(text.getBytes(StandardCharsets.UTF_8)));
+        } catch (Exception e) {
+            // 算法一定存在，真出问题就退回 hashCode —— 缓存失效而已，不能影响主流程
+            return Integer.toHexString(text.hashCode());
+        }
+    }
+
+    private ResumeOptimizeVO readOptimizeCache(String key, Long resumeId) {
+        try {
+            String json = redis.opsForValue().get(key);
+            if (!StringUtils.hasText(json)) {
+                return null;
+            }
+            ResumeOptimizeVO vo = objectMapper.readValue(json, ResumeOptimizeVO.class);
+            // 缓存里可能是旧结构，缺关键字段就当未命中
+            if (vo == null || vo.getItems() == null) {
+                return null;
+            }
+            vo.setResumeId(String.valueOf(resumeId));
+            vo.setCached(true);
+            return vo;
+        } catch (Exception e) {
+            log.warn("读取简历优化缓存失败，按未命中处理 key={}", key, e);
+            return null;
+        }
+    }
+
+    private void writeOptimizeCache(String key, ResumeOptimizeVO vo) {
+        try {
+            redis.opsForValue().set(key, objectMapper.writeValueAsString(vo), OPTIMIZE_CACHE_TTL);
+        } catch (Exception e) {
+            log.warn("写入简历优化缓存失败（不影响本次结果） key={}", key, e);
+        }
     }
 
     @Override
