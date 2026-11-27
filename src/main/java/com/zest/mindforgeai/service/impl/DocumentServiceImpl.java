@@ -103,7 +103,7 @@ public class DocumentServiceImpl extends ServiceImpl<DocumentMapper, Document> i
     private KnowledgeBase validateKnowledgeBaseForUpload(Long knowledgeBaseId) {
         KnowledgeBase kb = knowledgeBaseService.getOwned(knowledgeBaseId);
         if (Integer.valueOf(1).equals(kb.getIsSystem())) {
-            throw new BizException(ErrorCode.FORBIDDEN, "官方智库由系统维护，普通用户无权上传文档");
+            throw new BizException(ErrorCode.FORBIDDEN, "该知识库由系统维护，普通用户无权上传文档");
         }
         return kb;
     }
@@ -212,7 +212,7 @@ public class DocumentServiceImpl extends ServiceImpl<DocumentMapper, Document> i
         Document doc = getOwned(documentId);
         KnowledgeBase kb = knowledgeBaseService.getById(doc.getKnowledgeBaseId());
         if (kb != null && Integer.valueOf(1).equals(kb.getIsSystem())) {
-            throw new BizException(ErrorCode.FORBIDDEN, "官方智库文档请通过管理端维护");
+            throw new BizException(ErrorCode.FORBIDDEN, "系统预置知识库请通过管理端维护");
         }
 
         // 只有处理失败的才能重试。
@@ -270,7 +270,7 @@ public class DocumentServiceImpl extends ServiceImpl<DocumentMapper, Document> i
         Document doc = getOwned(documentId);
         KnowledgeBase kb = knowledgeBaseService.getById(doc.getKnowledgeBaseId());
         if (kb != null && Integer.valueOf(1).equals(kb.getIsSystem())) {
-            throw new BizException(ErrorCode.FORBIDDEN, "官方智库文档请通过管理端维护");
+            throw new BizException(ErrorCode.FORBIDDEN, "系统预置知识库请通过管理端维护");
         }
 
         // ★ 登记回收站。文档其实不需要快照（chunk 和 vector_id 都没删，fileId 也在主表），

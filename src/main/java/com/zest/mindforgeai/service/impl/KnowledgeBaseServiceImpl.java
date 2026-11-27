@@ -125,7 +125,7 @@ public class KnowledgeBaseServiceImpl extends ServiceImpl<KnowledgeBaseMapper, K
         // 先根据id查询到对应知识库，主要是审计用
         KnowledgeBase kb = requireOwned(id);
         if (Integer.valueOf(1).equals(kb.getIsSystem())) {
-            throw new BizException(ErrorCode.FORBIDDEN, "官方智库由系统维护，普通用户无权修改");
+            throw new BizException(ErrorCode.FORBIDDEN, "该知识库由系统维护，普通用户无权修改");
         }
 
         // MP 默认策略：null 字段不进 UPDATE → 天然支持局部更新
@@ -153,7 +153,7 @@ public class KnowledgeBaseServiceImpl extends ServiceImpl<KnowledgeBaseMapper, K
     public void delete(Long id) {
         KnowledgeBase kb = requireOwned(id);
         if (Integer.valueOf(1).equals(kb.getIsSystem())) {
-            throw new BizException(ErrorCode.FORBIDDEN, "官方智库由系统维护，普通用户无权删除");
+            throw new BizException(ErrorCode.FORBIDDEN, "该知识库由系统维护，普通用户无权删除");
         }
 
         // ★ 必须在级联删之前登记回收站：put 会让 KnowledgeBaseRecycleHandler 记下
