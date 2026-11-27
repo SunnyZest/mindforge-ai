@@ -270,7 +270,8 @@ public class ResumeServiceImpl extends ServiceImpl<ResumeMapper, Resume> impleme
             auditService.recordSuccess(AuditConstants.ACTION_RESUME_OPTIMIZE,
                     AuditConstants.RESOURCE_RESUME, String.valueOf(id),
                     Map.of("itemCount", cached.getItems() == null ? 0 : cached.getItems().size(),
-                           "needsFactCount", cached.getNeedsFactCount() == null ? 0 : cached.getNeedsFactCount(),
+                           "needsFactCount", cached.getNeedsFactCount() == null
+                                   ? Integer.valueOf(0) : cached.getNeedsFactCount(),
                            "withJob", StringUtils.hasText(jobText),
                            "cached", true));
             return cached;
