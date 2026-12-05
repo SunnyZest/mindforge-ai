@@ -81,7 +81,7 @@ class GlobalExceptionHandlerTest {
     }
 
     @Test
-    @DisplayName("IllegalArgumentException 映射到 400 PARAM_INVALID")
+    @DisplayName("IllegalArgumentException 映射到 400 PARAM_INVALID，且不回显原始 message")
     void handleIllegalArgument() {
         ResponseEntity<Result<Void>> response =
                 handler.handleIllegalArgument(new IllegalArgumentException("密码不能包含空格"));
@@ -89,11 +89,11 @@ class GlobalExceptionHandlerTest {
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
         assertThat(response.getBody()).isNotNull();
         assertThat(response.getBody().getCode()).isEqualTo(ErrorCode.PARAM_INVALID.getCode());
-        assertThat(response.getBody().getMessage()).isEqualTo("密码不能包含空格");
+        assertThat(response.getBody().getMessage()).isEqualTo(ErrorCode.PARAM_INVALID.getMessage());
     }
 
     @Test
-    @DisplayName("IllegalStateException 映射到 409 STATUS_CONFLICT")
+    @DisplayName("IllegalStateException 映射到 409 STATUS_CONFLICT，且不回显原始 message")
     void handleIllegalState() {
         ResponseEntity<Result<Void>> response =
                 handler.handleIllegalState(new IllegalStateException("当前面试已结束，不能再次作答"));
@@ -101,7 +101,7 @@ class GlobalExceptionHandlerTest {
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
         assertThat(response.getBody()).isNotNull();
         assertThat(response.getBody().getCode()).isEqualTo(ErrorCode.STATUS_CONFLICT.getCode());
-        assertThat(response.getBody().getMessage()).isEqualTo("当前面试已结束，不能再次作答");
+        assertThat(response.getBody().getMessage()).isEqualTo(ErrorCode.STATUS_CONFLICT.getMessage());
     }
 
     @Test

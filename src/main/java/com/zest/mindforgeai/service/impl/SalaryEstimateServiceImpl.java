@@ -9,6 +9,7 @@ import com.zest.mindforgeai.client.AiServiceClient;
 import com.zest.mindforgeai.client.AiServiceClient.SalaryEstimateData;
 import com.zest.mindforgeai.client.AiServiceClient.SalaryEstimateRequest;
 import com.zest.mindforgeai.common.constant.AuditConstants;
+import com.zest.mindforgeai.common.constant.AiQuotaScene;
 import com.zest.mindforgeai.common.constant.ErrorCode;
 import com.zest.mindforgeai.common.exception.BizException;
 import com.zest.mindforgeai.mapper.SalaryEstimateMapper;
@@ -17,6 +18,7 @@ import com.zest.mindforgeai.pojo.entity.SalaryEstimate;
 import com.zest.mindforgeai.pojo.vo.PageResultVO;
 import com.zest.mindforgeai.pojo.vo.SalaryEstimateVO;
 import com.zest.mindforgeai.service.AuditService;
+import com.zest.mindforgeai.service.AiQuotaService;
 import com.zest.mindforgeai.service.SalaryEstimateService;
 import com.zest.mindforgeai.utils.SecurityUtils;
 import lombok.extern.slf4j.Slf4j;
@@ -100,15 +102,18 @@ public class SalaryEstimateServiceImpl
     private final AuditService auditService;
     private final ObjectMapper objectMapper;
     private final TransactionTemplate transactionTemplate;
+    private final AiQuotaService aiQuotaService;
 
     public SalaryEstimateServiceImpl(AiServiceClient aiClient,
                                      AuditService auditService,
                                      ObjectMapper objectMapper,
-                                     TransactionTemplate transactionTemplate) {
+                                     TransactionTemplate transactionTemplate,
+                                     AiQuotaService aiQuotaService) {
         this.aiClient = aiClient;
         this.auditService = auditService;
         this.objectMapper = objectMapper;
         this.transactionTemplate = transactionTemplate;
+        this.aiQuotaService = aiQuotaService;
     }
 
     /**
@@ -129,6 +134,7 @@ public class SalaryEstimateServiceImpl
         }
 
         // ② 调模型（不占数据库事务）
+        aiQuotaService.consume(AiQuotaScene.SALARY_ESTIMATE, userId);
         SalaryEstimateData data = aiClient.estimateSalary(buildModelRequest(userId, dto));
 
         // ③ 结果自检与置信度钳制

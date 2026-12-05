@@ -20,6 +20,7 @@ import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.core.task.TaskRejectedException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
@@ -180,77 +181,88 @@ public class ConversationController {
         //    用户消息已经存了，答案不存会话就断了。
         boolean[] clientGone = {false};
 
-        chatStreamExecutor.execute(() -> {
-            SecurityContextHolder.setContext(context);
-            TraceIdHolder.set(traceId);
-            try {
-                chatService.chatStream(id, dto, new ChatService.ChatStreamHandler() {
+        try {
+            chatStreamExecutor.execute(() -> {
+                SecurityContextHolder.setContext(context);
+                TraceIdHolder.set(traceId);
+                try {
+                    chatService.chatStream(id, dto, new ChatService.ChatStreamHandler() {
 
-                    @Override
-                    public void onSources(List<SourceVO> sources, boolean hasContext,
-                                          boolean contextTruncated) {
-                        send(emitter, "sources", ChatStreamEvents.Sources.of(
-                                sources, hasContext, contextTruncated), clientGone);
-                    }
+                        @Override
+                        public void onSources(List<SourceVO> sources, boolean hasContext,
+                                              boolean contextTruncated) {
+                            send(emitter, "sources", ChatStreamEvents.Sources.of(
+                                    sources, hasContext, contextTruncated), clientGone);
+                        }
 
-                    @Override
-                    public void onToolCall(String callId, String toolName, String displayName,
-                                           String toolType, java.util.Map<String, Object> arguments, Integer step) {
-                        send(emitter, "tool_call", ChatStreamEvents.ToolCall.of(
-                                callId, toolName, displayName, toolType, arguments, step), clientGone);
-                    }
+                        @Override
+                        public void onToolCall(String callId, String toolName, String displayName,
+                                               String toolType, java.util.Map<String, Object> arguments, Integer step) {
+                            send(emitter, "tool_call", ChatStreamEvents.ToolCall.of(
+                                    callId, toolName, displayName, toolType, arguments, step), clientGone);
+                        }
 
-                    @Override
-                    public void onToolResult(String callId, String toolName, String displayName,
-                                             boolean success, int durationMs, String summary, Integer step) {
-                        send(emitter, "tool_result", ChatStreamEvents.ToolResult.of(
-                                callId, toolName, displayName, success, durationMs, summary, step), clientGone);
-                    }
+                        @Override
+                        public void onToolResult(String callId, String toolName, String displayName,
+                                                 boolean success, int durationMs, String summary, Integer step) {
+                            send(emitter, "tool_result", ChatStreamEvents.ToolResult.of(
+                                    callId, toolName, displayName, success, durationMs, summary, step), clientGone);
+                        }
 
-                    @Override
-                    public void onDelta(String text) {
-                        send(emitter, "delta", ChatStreamEvents.Delta.of(text), clientGone);
-                        send(emitter, "message", ChatStreamEvents.MessageChunk.of(text), clientGone);
-                    }
+                        @Override
+                        public void onDelta(String text) {
+                            send(emitter, "delta", ChatStreamEvents.Delta.of(text), clientGone);
+                            send(emitter, "message", ChatStreamEvents.MessageChunk.of(text), clientGone);
+                        }
 
-                    @Override
-                    public void onDone(String messageId, String answer, boolean hasAnswer) {
-                        onDone(messageId, answer, hasAnswer, null);
-                    }
+                        @Override
+                        public void onDone(String messageId, String answer, boolean hasAnswer) {
+                            onDone(messageId, answer, hasAnswer, null);
+                        }
 
-                    @Override
-                    public void onDone(String messageId, String answer, boolean hasAnswer,
-                                       List<com.zest.mindforgeai.pojo.vo.ChatToolTraceVO> toolTrace) {
-                        send(emitter, "done",
-                                ChatStreamEvents.Done.of(messageId, answer, hasAnswer, toolTrace), clientGone);
-                    }
+                        @Override
+                        public void onDone(String messageId, String answer, boolean hasAnswer,
+                                           List<com.zest.mindforgeai.pojo.vo.ChatToolTraceVO> toolTrace) {
+                            send(emitter, "done",
+                                    ChatStreamEvents.Done.of(messageId, answer, hasAnswer, toolTrace), clientGone);
+                        }
 
-                    @Override
-                    public void onError(int code, String message) {
-                        send(emitter, "error",
-                                ChatStreamEvents.Error.of(code, message, TraceIdHolder.get()),
-                                clientGone);
-                    }
-                });
+                        @Override
+                        public void onError(int code, String message) {
+                            send(emitter, "error",
+                                    ChatStreamEvents.Error.of(code, message, TraceIdHolder.get()),
+                                    clientGone);
+                        }
+                    });
 
-            } catch (BizException e) {
-                // 走到这里说明是【调 AI 过程中】的业务异常（超时、上游不可用…）——
-                // 前面可能已经推过 delta 了，所以只能用 error 事件告知
-                send(emitter, "error",
-                        ChatStreamEvents.Error.of(e.getCode(), e.getMessage(), TraceIdHolder.get()),
-                        clientGone);
+                } catch (BizException e) {
+                    // 走到这里说明是【调 AI 过程中】的业务异常（超时、上游不可用…）——
+                    // 前面可能已经推过 delta 了，所以只能用 error 事件告知
+                    send(emitter, "error",
+                            ChatStreamEvents.Error.of(e.getCode(), e.getMessage(), TraceIdHolder.get()),
+                            clientGone);
 
-            } catch (Exception e) {
-                log.error("流式对话出现未预期错误 conversationId={}", id, e);
-                send(emitter, "error", ChatStreamEvents.Error.of(
-                        ErrorCode.SYSTEM_ERROR.getCode(), "服务内部异常，请稍后重试",
-                        TraceIdHolder.get()), clientGone);
+                } catch (Exception e) {
+                    log.error("流式对话出现未预期错误 conversationId={}", id, e);
+                    send(emitter, "error", ChatStreamEvents.Error.of(
+                            ErrorCode.SYSTEM_ERROR.getCode(), "服务内部异常，请稍后重试",
+                            TraceIdHolder.get()), clientGone);
 
-            } finally {
-                completeQuietly(emitter);
-                SecurityContextHolder.clearContext();
-            }
-        });
+                } finally {
+                    completeQuietly(emitter);
+                    SecurityContextHolder.clearContext();
+                }
+            });
+        } catch (TaskRejectedException e) {
+            // 流式线程池满了（AbortPolicy）。此时响应头还没发出去，
+            // 但方法签名已经返回 SseEmitter，Spring 会按 200 + text/event-stream 开流，
+            // 所以只能立刻推一个 error 事件再关流 —— 否则前端会一直转圈等首字节。
+            log.warn("流式线程池已满，拒绝本次对话 conversationId={}", id);
+            send(emitter, "error", ChatStreamEvents.Error.of(
+                    ErrorCode.TOO_MANY_REQUESTS.getCode(),
+                    "当前对话人数较多，请稍后再试", TraceIdHolder.get()), clientGone);
+            completeQuietly(emitter);
+        }
 
         return emitter;
     }

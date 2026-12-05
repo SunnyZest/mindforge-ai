@@ -13,6 +13,7 @@ import com.zest.mindforgeai.client.AiServiceClient.ResumeAnalyzeData;
 import com.zest.mindforgeai.client.AiServiceClient.ResumeAnalyzeRequest;
 import com.zest.mindforgeai.client.AiServiceClient.ResumeParseData;
 import com.zest.mindforgeai.client.AiServiceClient.ResumeParseRequest;
+import com.zest.mindforgeai.common.constant.AiQuotaScene;
 import com.zest.mindforgeai.common.constant.AuditConstants;
 import com.zest.mindforgeai.common.query.SortSupport;
 import com.zest.mindforgeai.common.constant.ErrorCode;
@@ -36,6 +37,7 @@ import com.zest.mindforgeai.pojo.vo.ResumeOptimizeVO;
 import com.zest.mindforgeai.pojo.vo.ResumeParsedVO;
 import com.zest.mindforgeai.pojo.vo.ResumeVO;
 import com.zest.mindforgeai.service.AuditService;
+import com.zest.mindforgeai.service.AiQuotaService;
 import com.zest.mindforgeai.service.FileService;
 import com.zest.mindforgeai.service.JobService;
 import com.zest.mindforgeai.service.KnowledgeBaseService;
@@ -124,6 +126,7 @@ public class ResumeServiceImpl extends ServiceImpl<ResumeMapper, Resume> impleme
     private final TransactionTemplate transactionTemplate;
     private final RecycleBinService recycleBinService;
     private final StringRedisTemplate redis;
+    private final AiQuotaService aiQuotaService;
 
     public ResumeServiceImpl(FileService fileService,
                              AuditService auditService,
@@ -136,7 +139,8 @@ public class ResumeServiceImpl extends ServiceImpl<ResumeMapper, Resume> impleme
                              KnowledgeBaseService knowledgeBaseService,
                              TransactionTemplate transactionTemplate,
                              RecycleBinService recycleBinService,
-                             StringRedisTemplate redis) {
+                             StringRedisTemplate redis,
+                             AiQuotaService aiQuotaService) {
         this.fileService = fileService;
         this.auditService = auditService;
         this.objectMapper = objectMapper;
@@ -149,6 +153,7 @@ public class ResumeServiceImpl extends ServiceImpl<ResumeMapper, Resume> impleme
         this.transactionTemplate = transactionTemplate;
         this.recycleBinService = recycleBinService;
         this.redis = redis;
+        this.aiQuotaService = aiQuotaService;
     }
 
     @Override
@@ -277,6 +282,7 @@ public class ResumeServiceImpl extends ServiceImpl<ResumeMapper, Resume> impleme
             return cached;
         }
 
+        aiQuotaService.consume(AiQuotaScene.RESUME_OPTIMIZE, SecurityUtils.getUserId());
         ResumeAnalyzeData data = aiServiceClient.analyzeResume(new ResumeAnalyzeRequest(
                 String.valueOf(SecurityUtils.getUserId()),
                 String.valueOf(id),
@@ -358,6 +364,7 @@ public class ResumeServiceImpl extends ServiceImpl<ResumeMapper, Resume> impleme
         Resume resume = requireOwned(id);
         ParsableFile parsable = validateResumeFileForParse(resume);
 
+        aiQuotaService.consume(AiQuotaScene.RESUME_PARSE, SecurityUtils.getUserId());
         markParseStatus(id, PARSING, null);
 
         try {
@@ -374,7 +381,7 @@ public class ResumeServiceImpl extends ServiceImpl<ResumeMapper, Resume> impleme
                            "truncated", Boolean.TRUE.equals(data.truncated())));
 
         } catch (RuntimeException e) {
-            markParseStatus(id, FAILED, truncateError(e.getMessage()));
+            markParseStatus(id, FAILED, toUserFacingParseError(e));
             log.error("[method=parse] 简历解析失败 resumeId={}", id, e);
             throw e;
         }
@@ -613,6 +620,20 @@ public class ResumeServiceImpl extends ServiceImpl<ResumeMapper, Resume> impleme
             return "解析失败（上游未提供原因）";
         }
         return message.length() > MAX_ERROR_LEN ? message.substring(0, MAX_ERROR_LEN) : message;
+    }
+
+    /**
+     * 解析失败原因 → 可安全展示给用户的文案。
+     * <p>
+     * 只有 {@link BizException} 的 message 是「我们自己写的、面向用户的话」，可以落库；
+     * 其它运行时异常（NPE、MyBatis、Jackson、IO…）的 message 可能带表名、字段名、
+     * 文件路径甚至 SQL 片段，一律替换成通用文案。完整堆栈仍然只进日志。
+     */
+    private String toUserFacingParseError(RuntimeException e) {
+        if (e instanceof BizException biz) {
+            return truncateError(biz.getMessage());
+        }
+        return "简历解析失败，请稍后重试；若持续失败请联系管理员";
     }
 
     /**

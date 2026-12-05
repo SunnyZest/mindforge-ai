@@ -133,7 +133,7 @@ mindforge:
     # 是否信任 X-Forwarded-For 头。
     # ⚠️ 默认 false —— 这个头客户端可以伪造，后端前面没挂可信代理却读它，
     #    攻击者每次换个假 IP 就能绕过限流和登录失败计数。
-    #    确实挂了 Nginx / 网关时才改成 true。
+    #    确实挂了 Nginx / 网关时才改成 true（生产配置 application-prod.yml 已置 true）。
     trust-forwarded-headers: false
     rate-limit:
       enabled: true
@@ -199,7 +199,8 @@ mindforge:
     max-fail: 3
     # 发件人显示名。地址固定用 spring.mail.username（QQ 邮箱不允许伪造 From）
     from-name: MindForge AI
-    # ⚠️ 生产必须改成真实域名，否则邮件里「打开日历」的链接指向 localhost，点开是空页面
+    # ⚠️ 生产必须改成真实域名，否则邮件里「打开日历」的链接指向 localhost，点开是空页面。
+    #    部署时用环境变量 MINDFORGE_SITE_URL 覆盖（docker-compose.yml 已透传）。
     site-url: ${MINDFORGE_SITE_URL:http://localhost:5173}
     # 用户端日历所在路由（日历是「职位」页里的一个视图，没有独立路由）
     calendar-path: /jobs
@@ -208,6 +209,7 @@ mindforge:
   # service-token 在 application-dev.yml 里配，和 Python 的 JAVA_SERVICE_TOKEN 一致。
   # base-url 用占位符包着 —— 容器里 Python 的地址是 http://ai-service:8000，
   # 写死 127.0.0.1 的话容器内会连到自己（AI 功能全挂）。
+  # 容器部署时由 docker-compose.yml 注入 http://ai-service:8000。
   ai-service:
     base-url: ${MINDFORGE_AI_SERVICE_BASE_URL:http://127.0.0.1:8000}
     connect-timeout: 3s
@@ -239,6 +241,27 @@ mindforge:
     #    宁可让管理员看到「密钥没配」，也不能悄悄把 API Key 明文存进数据库。
     # ⚠️ 换了这把密钥，库里已有的密文就解不开了，需要重新录入。
     secret-key: ${MINDFORGE_AI_CONFIG_SECRET_KEY:}
+
+  # AI 调用配额（成本闸门）。
+  # 计费口径是「发起模型调用」，不是「调用成功」：调用失败也扣，否则反复打超时的脚本
+  # 可以无限烧 token。缓存命中不扣（没有产生真实调用）。
+  # ⚠️ 这里的数值是【单人单日上限】，不是全站并发上限。
+  #    0 或负数 = 该场景不限（本地开发可整体关掉 enabled）。
+  ai:
+    quota:
+      enabled: true
+      # 未单独列出的场景走这个默认值
+      default-daily-limit: 200
+      daily-limits:
+        CHAT: 150
+        RESUME_PARSE: 30
+        RESUME_OPTIMIZE: 40
+        JOB_PARSE: 60
+        RESUME_MATCH: 40
+        INTERVIEW_GENERATE: 30
+        INTERVIEW_ANSWER: 120
+        INTERVIEW_REPORT: 20
+        SALARY_ESTIMATE: 20
 
 springdoc:
   api-docs:

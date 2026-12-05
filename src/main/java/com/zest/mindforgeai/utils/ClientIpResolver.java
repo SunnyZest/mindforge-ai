@@ -48,18 +48,24 @@ public class ClientIpResolver {
     }
 
     /**
-     * 从 X-Forwarded-For 里取最靠近客户端的那一个。
+     * 从 X-Forwarded-For 里取<b>最靠近本服务的那一跳</b>（最后一个）。
      * <p>
-     * 格式是 {@code 客户端IP, 代理1IP, 代理2IP} —— 第一个才是真实客户端。
-     * 注意后面的值可能是代理加的，第一个值如果是客户端伪造的，
-     * 那就说明前面的代理没做覆盖写入，此时这个头本来就不可信。
+     * 格式是 {@code 客户端IP, 代理1IP, 代理2IP}。
+     * <p>
+     * ⚠️ <b>不能取第一个</b>：nginx 用 {@code $proxy_add_x_forwarded_for} 时，会把客户端
+     * 自带的 XFF <b>原样保留</b>并追加真实 IP。攻击者只要每次请求换一个假的第一个值，
+     * 就能换一个限流桶、绕过登录失败锁定。
+     * <p>
+     * 最后一个值是「离我们最近的、由可信代理写入的地址」，客户端伪造不了。
+     * 如果链路里有多层代理，需要保证最外层代理<b>覆盖</b>写入这个头，
+     * 否则仍应关闭 {@code trust-forwarded-headers} 直接用 TCP 来源地址。
      */
     private String extractFromXff(String header) {
         if (!StringUtils.hasText(header)) {
             return null;
         }
-        int comma = header.indexOf(',');
-        String first = (comma > 0 ? header.substring(0, comma) : header).trim();
-        return StringUtils.hasText(first) ? first : null;
+        int comma = header.lastIndexOf(',');
+        String last = (comma >= 0 ? header.substring(comma + 1) : header).trim();
+        return StringUtils.hasText(last) ? last : null;
     }
 }

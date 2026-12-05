@@ -12,6 +12,7 @@ import com.zest.mindforgeai.client.AiServiceClient;
 import com.zest.mindforgeai.client.AiServiceClient.JobParseData;
 import com.zest.mindforgeai.client.AiServiceClient.JobParseRequest;
 import com.zest.mindforgeai.common.constant.AuditConstants;
+import com.zest.mindforgeai.common.constant.AiQuotaScene;
 import com.zest.mindforgeai.common.constant.RecycleResourceType;
 import com.zest.mindforgeai.common.query.SortSupport;
 import com.zest.mindforgeai.common.constant.ErrorCode;
@@ -41,6 +42,7 @@ import com.zest.mindforgeai.pojo.vo.JobKanbanStatsVO;
 import com.zest.mindforgeai.pojo.vo.JobVO;
 import com.zest.mindforgeai.pojo.vo.PageResultVO;
 import com.zest.mindforgeai.service.AuditService;
+import com.zest.mindforgeai.service.AiQuotaService;
 import com.zest.mindforgeai.service.JobService;
 import com.zest.mindforgeai.service.RecycleBinService;
 import com.zest.mindforgeai.utils.SecurityUtils;
@@ -123,6 +125,7 @@ public class JobServiceImpl extends ServiceImpl<JobMapper, Job> implements JobSe
     private final InterviewReportMapper interviewReportMapper;
     private final TransactionTemplate transactionTemplate;
     private final RecycleBinService recycleBinService;
+    private final AiQuotaService aiQuotaService;
 
     public JobServiceImpl(AuditService auditService,
                           ObjectMapper objectMapper,
@@ -134,7 +137,8 @@ public class JobServiceImpl extends ServiceImpl<JobMapper, Job> implements JobSe
                           InterviewMapper interviewMapper,
                           InterviewReportMapper interviewReportMapper,
                           TransactionTemplate transactionTemplate,
-                          RecycleBinService recycleBinService) {
+                          RecycleBinService recycleBinService,
+                          AiQuotaService aiQuotaService) {
         this.auditService = auditService;
         this.objectMapper = objectMapper;
         this.aiServiceClient = aiServiceClient;
@@ -146,6 +150,7 @@ public class JobServiceImpl extends ServiceImpl<JobMapper, Job> implements JobSe
         this.interviewReportMapper = interviewReportMapper;
         this.transactionTemplate = transactionTemplate;
         this.recycleBinService = recycleBinService;
+        this.aiQuotaService = aiQuotaService;
     }
 
     @Override
@@ -299,6 +304,8 @@ public class JobServiceImpl extends ServiceImpl<JobMapper, Job> implements JobSe
 
         // ★ 先标 PARSING 并【独立提交】，理由同简历解析：
         //   共用一个事务的话，这个中间态对外永远不可见，前端轮询只会看到 PENDING。
+        // 配额在进入 PARSING 之前扣：额度不足时不该把状态推到解析中再回落
+        aiQuotaService.consume(AiQuotaScene.JOB_PARSE, SecurityUtils.getUserId());
         markParseStatus(id, PARSING, null);
 
         try {
@@ -323,7 +330,7 @@ public class JobServiceImpl extends ServiceImpl<JobMapper, Job> implements JobSe
             //
             // ⚠️ 刻意【不动】structured_json / job_skill：正文没变，
             //    上一次成功的结果依然是对的，不该因为一次重试失败就删掉。
-            markParseStatus(id, FAILED, truncateError(e.getMessage()));
+            markParseStatus(id, FAILED, toUserFacingParseError(e));
             log.error("JD 解析失败 jobId={}", id, e);
             throw e;
         }
@@ -432,6 +439,20 @@ public class JobServiceImpl extends ServiceImpl<JobMapper, Job> implements JobSe
             return "解析失败（上游未提供原因）";
         }
         return message.length() > MAX_ERROR_LEN ? message.substring(0, MAX_ERROR_LEN) : message;
+    }
+
+    /**
+     * 解析失败原因 → 可安全展示给用户的文案。
+     * <p>
+     * 只有 {@link BizException} 的 message 是「我们自己写的、面向用户的话」，可以落库；
+     * 其它运行时异常（NPE、MyBatis、Jackson、IO…）的 message 可能带表名、字段名、
+     * 文件路径甚至 SQL 片段，一律替换成通用文案。完整堆栈仍然只进日志。
+     */
+    private String toUserFacingParseError(RuntimeException e) {
+        if (e instanceof BizException biz) {
+            return truncateError(biz.getMessage());
+        }
+        return "职位解析失败，请稍后重试；若持续失败请联系管理员";
     }
 
     /** 从结构化数据里取一个字符串字段；字段不存在或是 null 都返回 null */

@@ -5,7 +5,9 @@ import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.zest.mindforgeai.common.constant.AsyncTaskStatus;
 import com.zest.mindforgeai.common.constant.AsyncTaskType;
+import com.zest.mindforgeai.common.constant.ErrorCode;
 import com.zest.mindforgeai.common.context.TraceIdHolder;
+import com.zest.mindforgeai.common.exception.BizException;
 import com.zest.mindforgeai.common.exception.ParamInvalidException;
 import com.zest.mindforgeai.common.exception.ResourceNotFoundException;
 import com.zest.mindforgeai.mapper.InterviewMapper;
@@ -27,12 +29,17 @@ import com.zest.mindforgeai.service.AsyncTaskService;
 import com.zest.mindforgeai.service.UserAiTaskService;
 import com.zest.mindforgeai.utils.SecurityUtils;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.core.task.TaskRejectedException;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.http.MediaType;
+import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 import org.springframework.security.core.context.SecurityContext;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.util.StringUtils;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
@@ -56,8 +63,18 @@ public class AsyncTaskServiceImpl implements AsyncTaskService {
 
     private static final long SSE_TIMEOUT_MILLIS = 180_000L;
     private static final int IDEMPOTENT_WINDOW_MINUTES = 5;
-    private static final int STALE_TASK_MINUTES = 10;
+    /**
+     * 任务多久没进入终态就判定为「僵尸」。
+     * <p>
+     * ⚠️ 必须大于下游最慢的合法耗时，否则会把「还在正常跑」的任务误判失败：
+     * Java 调 Python 的 read-timeout 是 660 秒（11 分钟），而简历优化/面试报告
+     * 最慢可以跑到 10 分钟以上。这里取 15 分钟，留出余量。
+     */
+    private static final int STALE_TASK_MINUTES = 15;
     private static final String LOCK_PREFIX = "mf:task:lock:";
+    private static final String CANCEL_KEY_PREFIX = "mf:task:cancel:";
+    /** 取消标记的存活时间：比任务本身的最长生命周期再长一点即可，避免 Redis 堆积 */
+    private static final Duration CANCEL_FLAG_TTL = Duration.ofHours(2);
 
     private final SysAsyncTaskMapper taskMapper;
     private final AsyncTaskExecutionService asyncExecutionService;
@@ -68,6 +85,7 @@ public class AsyncTaskServiceImpl implements AsyncTaskService {
     private final InterviewMapper interviewMapper;
     private final StringRedisTemplate redis;
     private final UserAiTaskService userAiTaskService;
+    private final ThreadPoolTaskExecutor aiTaskExecutor;
 
     public AsyncTaskServiceImpl(SysAsyncTaskMapper taskMapper,
                                 AsyncTaskExecutionService asyncExecutionService,
@@ -77,7 +95,8 @@ public class AsyncTaskServiceImpl implements AsyncTaskService {
                                 JobMapper jobMapper,
                                 InterviewMapper interviewMapper,
                                 StringRedisTemplate redis,
-                                UserAiTaskService userAiTaskService) {
+                                UserAiTaskService userAiTaskService,
+                                @Qualifier("aiTaskExecutor") ThreadPoolTaskExecutor aiTaskExecutor) {
         this.taskMapper = taskMapper;
         this.asyncExecutionService = asyncExecutionService;
         this.broadcaster = broadcaster;
@@ -87,6 +106,7 @@ public class AsyncTaskServiceImpl implements AsyncTaskService {
         this.interviewMapper = interviewMapper;
         this.redis = redis;
         this.userAiTaskService = userAiTaskService;
+        this.aiTaskExecutor = aiTaskExecutor;
     }
 
     @Override
@@ -109,8 +129,9 @@ public class AsyncTaskServiceImpl implements AsyncTaskService {
             return new TaskSubmitResultVO(existingTask.getId(), existingTask.getStatus(), type.getEstimatedSeconds());
         }
 
+        ensureExecutorCapacity();
         SysAsyncTask task = createAndSaveTask(userId, dto.getTaskType(), dto.getBizId());
-        dispatchExecution(task.getId(), userId, username, dto);
+        dispatchAfterCommit(task.getId(), userId, username, dto);
         return new TaskSubmitResultVO(task.getId(), task.getStatus(), type.getEstimatedSeconds());
     }
 
@@ -218,6 +239,11 @@ public class AsyncTaskServiceImpl implements AsyncTaskService {
             return buildStatusVO(task);
         }
 
+        // 先写取消标记：执行线程在每个阶段前后都会检查它，看到就主动放弃，
+        // 不再把 LLM 结果写回数据库。标记先于状态更新，避免「状态已 FAILED、
+        // 但执行线程还没来得及看到」的竞态窗口。
+        markCancelled(taskId);
+
         task.setStatus(AsyncTaskStatus.FAILED);
         task.setCurrentStage("CANCELLED");
         task.setErrorMsg("用户主动取消任务");
@@ -234,6 +260,35 @@ public class AsyncTaskServiceImpl implements AsyncTaskService {
         syncUserAiTaskCancel(taskId, task);
         log.info("[method=cancelTask] 用户成功取消任务 userId={} taskId={}", userId, taskId);
         return buildStatusVO(task);
+    }
+
+    /**
+     * 事务提交后再派发异步执行。
+     * <p>
+     * ⚠️ <b>为什么不能在事务内直接 {@code dispatchExecution}</b>：
+     * {@code @Async} 会立刻把任务交给另一个线程，而那个线程可能先于当前事务提交
+     * 去读 {@code sys_async_task} —— 读到的是「不存在」，随后的 update 影响 0 行，
+     * 任务永远停在 PENDING。注册 afterCommit 可以保证执行线程一定能看到这行数据。
+     */
+    private void dispatchAfterCommit(String taskId, Long userId, String username, TaskSubmitDTO dto) {
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            dispatchExecution(taskId, userId, username, dto);
+            return;
+        }
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                dispatchExecution(taskId, userId, username, dto);
+            }
+
+            @Override
+            public void afterCompletion(int status) {
+                // 回滚时任务行根本不存在，不需要派发；这里只做日志，方便排查
+                if (status != STATUS_COMMITTED) {
+                    log.warn("[method=submitTask] 事务回滚，取消派发 taskId={}", taskId);
+                }
+            }
+        });
     }
 
     private AsyncTaskType validateTaskType(String taskType) {
@@ -257,6 +312,16 @@ public class AsyncTaskServiceImpl implements AsyncTaskService {
             Thread.currentThread().interrupt();
         } catch (Exception e) {
             log.debug("[method=acquireConcurrentLock] Redis 加锁降级", e);
+        }
+    }
+
+    private void markCancelled(String taskId) {
+        try {
+            redis.opsForValue().set(CANCEL_KEY_PREFIX + taskId, "1", CANCEL_FLAG_TTL);
+        } catch (Exception e) {
+            // Redis 不可用时不阻断取消：状态已经置 FAILED，执行线程的终态条件更新
+            // 仍然能防止它把结果覆盖回 SUCCESS
+            log.warn("[method=markCancelled] 写入取消标记失败，降级为仅状态更新 taskId={}", taskId, e);
         }
     }
 
@@ -347,8 +412,69 @@ public class AsyncTaskServiceImpl implements AsyncTaskService {
     private void dispatchExecution(String taskId, Long userId, String username, TaskSubmitDTO dto) {
         SecurityContext securityContext = SecurityContextHolder.getContext();
         String traceId = TraceIdHolder.get();
-        asyncExecutionService.execute(taskId, userId, username, dto.getTaskType(),
-                dto.getBizId(), dto.getParams(), securityContext, traceId);
+        try {
+            asyncExecutionService.execute(taskId, userId, username, dto.getTaskType(),
+                    dto.getBizId(), dto.getParams(), securityContext, traceId);
+        } catch (TaskRejectedException e) {
+            // 线程池已满：任务行已经提交，绝不能让它永远停在 PENDING。
+            // 这里吞掉异常（afterCommit 抛异常会污染已完成的事务提交），改为把任务置为失败，
+            // 前端通过任务状态 / SSE 拿到「系统繁忙」，可以重新发起。
+            log.error("[method=dispatchExecution] 线程池拒绝任务，置为失败 taskId={}", taskId, e);
+            failRejectedTask(taskId);
+        } catch (RuntimeException e) {
+            // afterCommit 阶段抛异常会冒泡到提交事务的调用方，语义已经变成「提交失败」，
+            // 但数据其实已经落库。这里同样吞掉并把任务置失败，保持状态机一致。
+            log.error("[method=dispatchExecution] 派发异步任务异常，置为失败 taskId={}", taskId, e);
+            failRejectedTask(taskId);
+        }
+    }
+
+    /**
+     * 提交前先看线程池水位，池满直接返回 429，避免「受理了却排不上队」。
+     * <p>
+     * 这里是<b>尽力而为</b>的检查：真正兜底仍在 {@link #dispatchExecution} 的拒绝异常处理。
+     */
+    private void ensureExecutorCapacity() {
+        ThreadPoolTaskExecutor executor = aiTaskExecutor;
+        if (executor == null) {
+            return;
+        }
+        int active = executor.getActiveCount();
+        int max = executor.getMaxPoolSize();
+        int remaining = executor.getThreadPoolExecutor().getQueue().remainingCapacity();
+        if (active >= max && remaining <= 0) {
+            log.warn("[method=ensureExecutorCapacity] AI 线程池已满，拒绝新任务 active={} max={}", active, max);
+            throw new BizException(ErrorCode.TOO_MANY_REQUESTS, "AI 任务排队已满，请稍后重试");
+        }
+    }
+
+    private void failRejectedTask(String taskId) {
+        String errorMsg = "系统繁忙，任务未能开始执行，请稍后重试";
+        try {
+            taskMapper.update(null, Wrappers.<SysAsyncTask>lambdaUpdate()
+                    .eq(SysAsyncTask::getId, taskId)
+                    .in(SysAsyncTask::getStatus, AsyncTaskStatus.PENDING, AsyncTaskStatus.RUNNING)
+                    .set(SysAsyncTask::getStatus, AsyncTaskStatus.FAILED)
+                    .set(SysAsyncTask::getProgress, 100)
+                    .set(SysAsyncTask::getCurrentStage, "REJECTED")
+                    .set(SysAsyncTask::getErrorMsg, errorMsg)
+                    .set(SysAsyncTask::getUpdatedAt, LocalDateTime.now()));
+        } catch (Exception e) {
+            log.error("[method=failRejectedTask] 回写任务失败状态异常 taskId={}", taskId, e);
+        }
+        broadcaster.broadcast(taskId, new AsyncTaskEventVO()
+                .setTaskId(taskId)
+                .setStatus(AsyncTaskStatus.FAILED)
+                .setStage("REJECTED")
+                .setProgress(100)
+                .setLog(errorMsg)
+                .setErrorMsg(errorMsg));
+        broadcaster.complete(taskId);
+        try {
+            userAiTaskService.recordTaskFailure(taskId, errorMsg, 0);
+        } catch (Exception e) {
+            log.warn("[method=failRejectedTask] 同步慢任务失败状态异常 taskId={}", taskId, e);
+        }
     }
 
     private AsyncTaskStatusVO buildStatusVO(SysAsyncTask task) {

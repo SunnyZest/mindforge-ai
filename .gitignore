@@ -71,3 +71,5 @@ application.properties
 #   `*.md` 匹配任意层级，`!README.md` 再把各级 README 捞回来。
 *.md
 !README.md
+# 项目全景地图是长期维护的索引（不是随手记的临时笔记），单独放行
+!docs/PROJECT_MAP.md

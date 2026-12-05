@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.zest.mindforgeai.client.AiServiceClient;
+import com.zest.mindforgeai.common.constant.AiQuotaScene;
 import com.zest.mindforgeai.common.constant.AuditConstants;
 import com.zest.mindforgeai.common.constant.ChatConstants;
 import com.zest.mindforgeai.common.constant.ErrorCode;
@@ -30,6 +31,7 @@ import com.zest.mindforgeai.pojo.vo.SearchHitVO;
 import com.zest.mindforgeai.pojo.vo.SendMessageResultVO;
 import com.zest.mindforgeai.pojo.vo.SourceVO;
 import com.zest.mindforgeai.service.AuditService;
+import com.zest.mindforgeai.service.AiQuotaService;
 import com.zest.mindforgeai.service.ChatService;
 import com.zest.mindforgeai.service.ConversationService;
 import com.zest.mindforgeai.service.KnowledgeBaseService;
@@ -69,6 +71,7 @@ public class ChatServiceImpl implements ChatService {
     private final DocumentChunkMapper chunkMapper;
     private final ConversationMapper conversationMapper;
     private final AuditService auditService;
+    private final AiQuotaService aiQuotaService;
     private final ObjectMapper objectMapper;
 
     public ChatServiceImpl(ConversationService conversationService,
@@ -81,6 +84,7 @@ public class ChatServiceImpl implements ChatService {
                            DocumentChunkMapper chunkMapper,
                            ConversationMapper conversationMapper,
                            AuditService auditService,
+                           AiQuotaService aiQuotaService,
                            ObjectMapper objectMapper) {
         this.conversationService = conversationService;
         this.knowledgeBaseService = knowledgeBaseService;
@@ -92,6 +96,7 @@ public class ChatServiceImpl implements ChatService {
         this.chunkMapper = chunkMapper;
         this.conversationMapper = conversationMapper;
         this.auditService = auditService;
+        this.aiQuotaService = aiQuotaService;
         this.objectMapper = objectMapper;
     }
 
@@ -115,6 +120,9 @@ public class ChatServiceImpl implements ChatService {
         Conversation conversation = requireChattable(conversationId);
         Long userId = SecurityUtils.getUserId();
         Long kbId = conversation.getKnowledgeBaseId();
+
+        // 配额在落库【之前】扣：额度用完时不该留下一条「用户说了话但永远没有回答」的消息
+        aiQuotaService.consume(AiQuotaScene.CHAT, userId);
 
         // ① 存用户消息
         saveMessage(conversationId, userId, ChatConstants.ROLE_USER, dto.getMessage(), null);
@@ -177,9 +185,12 @@ public class ChatServiceImpl implements ChatService {
 
     @Override
     public void checkStreamable(Long conversationId) {
-        // 只做校验，不产生任何副作用 —— 目的是让「会话不存在」这类错误
-        // 在【开流之前】就能返回正常的 HTTP 状态码（见接口上的说明）
+        // 目的是让「会话不存在」「额度用完」这类错误在【开流之前】就能返回
+        // 正常的 HTTP 状态码（见接口上的说明）。
+        // 配额必须在这里扣：流一旦开始，响应头就发出去了，只能返回 200 + error 事件，
+        // 前端拿到 200 就无法区分「限流」和「模型出错」。
         requireChattable(conversationId);
+        aiQuotaService.consume(AiQuotaScene.CHAT, SecurityUtils.getUserId());
     }
 
     @Override

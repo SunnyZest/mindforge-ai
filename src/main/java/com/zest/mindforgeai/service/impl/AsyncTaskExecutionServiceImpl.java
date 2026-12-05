@@ -20,6 +20,7 @@ import com.zest.mindforgeai.service.ResumeJobAnalysisService;
 import com.zest.mindforgeai.service.ResumeService;
 import com.zest.mindforgeai.service.UserAiTaskService;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.security.core.context.SecurityContext;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -48,6 +49,7 @@ public class AsyncTaskExecutionServiceImpl implements AsyncTaskExecutionService 
     private final AsyncTaskBroadcaster broadcaster;
     private final UserAiTaskService userAiTaskService;
     private final ObjectMapper objectMapper;
+    private final StringRedisTemplate redis;
 
     public AsyncTaskExecutionServiceImpl(SysAsyncTaskMapper taskMapper,
                                          ResumeService resumeService,
@@ -55,7 +57,8 @@ public class AsyncTaskExecutionServiceImpl implements AsyncTaskExecutionService 
                                          InterviewService interviewService,
                                          AsyncTaskBroadcaster broadcaster,
                                          UserAiTaskService userAiTaskService,
-                                         ObjectMapper objectMapper) {
+                                         ObjectMapper objectMapper,
+                                         StringRedisTemplate redis) {
         this.taskMapper = taskMapper;
         this.resumeService = resumeService;
         this.analysisService = analysisService;
@@ -63,6 +66,7 @@ public class AsyncTaskExecutionServiceImpl implements AsyncTaskExecutionService 
         this.broadcaster = broadcaster;
         this.userAiTaskService = userAiTaskService;
         this.objectMapper = objectMapper;
+        this.redis = redis;
     }
 
     @Override
@@ -79,13 +83,28 @@ public class AsyncTaskExecutionServiceImpl implements AsyncTaskExecutionService 
         TraceIdHolder.set(traceId);
         log.info("[method=execute] 异步任务开始执行 taskId={} userId={} taskType={} bizId={}",
                 taskId, userId, taskType, bizId);
-        syncUserAiTaskStart(taskId, userId, taskType, bizId);
 
         try {
+            // 排队期间用户就可能已经点了取消：此时不能再把 user_ai_task 拉回 RUNNING
+            if (isCancelled(taskId)) {
+                log.info("[method=execute] 任务在排队期间已被取消，跳过执行 taskId={}", taskId);
+                return;
+            }
+            syncUserAiTaskStart(taskId, userId, taskType, bizId);
             updateStage(taskId, "PREPARING", 10, "任务已启动，正在准备运行环境...");
             Object resultObj = dispatchBusiness(taskType, bizId, params, taskId);
+            if (isCancelled(taskId)) {
+                // 业务方法已经把结果写进各自的表（简历优化/面试报告），这里不再把
+                // 任务中心状态覆盖回 SUCCESS —— 用户已经明确取消，以取消为准。
+                log.info("[method=execute] 任务执行完成但已被取消，丢弃任务中心结果 taskId={}", taskId);
+                return;
+            }
             handleSuccess(taskId, resultObj);
             log.info("[method=execute] 异步任务执行成功 taskId={} taskType={}", taskId, taskType);
+        } catch (TaskCancelledException e) {
+            // 用户已取消：cancelTask 已经把任务中心与 user_ai_task 写成终态，
+            // 这里必须静默退出，绝不能再走 handleFailure 把 CANCELLED 覆盖成 FAILED。
+            log.info("[method=execute] 任务已被用户取消，终止执行 taskId={}", taskId);
         } catch (BizException e) {
             handleFailure(taskId, e.getMessage(), e);
         } catch (Exception e) {
@@ -183,13 +202,20 @@ public class AsyncTaskExecutionServiceImpl implements AsyncTaskExecutionService 
             }
         }
 
-        taskMapper.update(null, Wrappers.<SysAsyncTask>lambdaUpdate()
+        int updated = taskMapper.update(null, Wrappers.<SysAsyncTask>lambdaUpdate()
                 .eq(SysAsyncTask::getId, taskId)
+                // ★ 只允许「非终态 → SUCCESS」：用户取消/超时自愈已经把状态改成 FAILED，
+                //   这里再无条件 update 会把已取消的任务“复活”成成功。
+                .in(SysAsyncTask::getStatus, AsyncTaskStatus.PENDING, AsyncTaskStatus.RUNNING)
                 .set(SysAsyncTask::getStatus, AsyncTaskStatus.SUCCESS)
                 .set(SysAsyncTask::getProgress, 100)
                 .set(SysAsyncTask::getCurrentStage, "COMPLETED")
                 .set(SysAsyncTask::getResultJson, resultJson)
                 .set(SysAsyncTask::getUpdatedAt, LocalDateTime.now()));
+        if (updated == 0) {
+            log.info("[method=handleSuccess] 任务已是终态，跳过成功写入 taskId={}", taskId);
+            return;
+        }
 
         broadcaster.broadcast(taskId, new AsyncTaskEventVO()
                 .setTaskId(taskId)
@@ -204,13 +230,19 @@ public class AsyncTaskExecutionServiceImpl implements AsyncTaskExecutionService 
     private void handleFailure(String taskId, String errorMsg, Exception e) {
         log.warn("[method=handleFailure] 异步任务执行失败 taskId={} message={}", taskId, errorMsg);
 
-        taskMapper.update(null, Wrappers.<SysAsyncTask>lambdaUpdate()
+        int updated = taskMapper.update(null, Wrappers.<SysAsyncTask>lambdaUpdate()
                 .eq(SysAsyncTask::getId, taskId)
+                // 与 handleSuccess 同理：任务若已被取消/超时自愈置为终态，不能再覆盖
+                .in(SysAsyncTask::getStatus, AsyncTaskStatus.PENDING, AsyncTaskStatus.RUNNING)
                 .set(SysAsyncTask::getStatus, AsyncTaskStatus.FAILED)
                 .set(SysAsyncTask::getProgress, 100)
                 .set(SysAsyncTask::getCurrentStage, "FAILED")
                 .set(SysAsyncTask::getErrorMsg, errorMsg)
                 .set(SysAsyncTask::getUpdatedAt, LocalDateTime.now()));
+        if (updated == 0) {
+            log.info("[method=handleFailure] 任务已是终态，跳过失败写入 taskId={}", taskId);
+            return;
+        }
 
         broadcaster.broadcast(taskId, new AsyncTaskEventVO()
                 .setTaskId(taskId)
@@ -223,8 +255,12 @@ public class AsyncTaskExecutionServiceImpl implements AsyncTaskExecutionService 
     }
 
     private void updateStage(String taskId, String stage, Integer progress, String logMessage) {
+        if (isCancelled(taskId)) {
+            throw new TaskCancelledException();
+        }
         taskMapper.update(null, Wrappers.<SysAsyncTask>lambdaUpdate()
                 .eq(SysAsyncTask::getId, taskId)
+                .in(SysAsyncTask::getStatus, AsyncTaskStatus.PENDING, AsyncTaskStatus.RUNNING)
                 .set(SysAsyncTask::getStatus, AsyncTaskStatus.RUNNING)
                 .set(SysAsyncTask::getCurrentStage, stage)
                 .set(SysAsyncTask::getProgress, progress)
@@ -236,6 +272,23 @@ public class AsyncTaskExecutionServiceImpl implements AsyncTaskExecutionService 
                 .setStage(stage)
                 .setProgress(progress)
                 .setLog(logMessage));
+    }
+
+    private boolean isCancelled(String taskId) {
+        try {
+            return Boolean.TRUE.equals(redis.hasKey("mf:task:cancel:" + taskId));
+        } catch (Exception e) {
+            // Redis 抖动时按「未取消」处理：真正的兜底是 handleSuccess 的终态条件更新
+            log.debug("[method=isCancelled] 读取取消标记失败，按未取消处理 taskId={}", taskId, e);
+            return false;
+        }
+    }
+
+    /** 内部信号：任务已被用户取消，用于中断后续阶段。 */
+    private static class TaskCancelledException extends RuntimeException {
+        TaskCancelledException() {
+            super("任务已被用户取消");
+        }
     }
 
     private void syncUserAiTaskStart(String taskId, Long userId, String taskType, String bizId) {

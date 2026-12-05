@@ -15,9 +15,10 @@ import org.springframework.stereotype.Component;
  * （有人拿已撤销的 token 来刷新 = 该 token 泄露了）。
  * 等它自然过期后就彻底没用了，那时才能删。
  * <p>
- * <b>多实例注意</b>：将来部署多个实例时，每个实例都会执行这个任务。
- * 对「删除过期数据」这种幂等操作无害（删两次结果一样），只是白费 DB 压力；
- * 真到那一步再加分布式锁或选主。当前单实例，不用管。
+ * <b>多实例注意</b>：删除过期数据本身是幂等的（删两次结果一样），
+ * 但多实例同时跑会白费 DB 压力。因此这里已经用
+ * {@link com.zest.mindforgeai.common.lock.DistributedLockTemplate}
+ * 做 Redis 分布式排他锁，同一时刻只有一个实例真正执行。
  *
  * @author crx
  * @since 2026-10-04

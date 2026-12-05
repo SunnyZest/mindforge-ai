@@ -26,12 +26,13 @@ import java.util.concurrent.ThreadPoolExecutor;
  * 这个是压测唯一该看的数字（2026-10-18 从常量改成配置，见
  * {@link ChatStreamProperties}）。
  * <p>
- * ⚠️ <b>副作用（知道就好，暂时无影响）</b>：定义了这个 {@code Executor} 之后，
- * Spring Boot 的 {@code applicationTaskExecutor} 会退让（它的条件是
- * {@code @ConditionalOnMissingBean(Executor.class)}）。所以将来如果有人用
- * {@code @Async}，要自己再补一个 {@code applicationTaskExecutor}，
- * 别指望默认那个还在。目前项目里没有任何 {@code @Async} / {@code Callable} 返回，
- * {@code @Scheduled} 用的是另一个 bean（{@code taskScheduler}），都不受影响。
+ * ⚠️ <b>副作用</b>：定义了这个 {@code Executor} 之后，Spring Boot 的
+ * {@code applicationTaskExecutor} 会退让（它的条件是
+ * {@code @ConditionalOnMissingBean(Executor.class)}）。所以用 {@code @Async}
+ * 时必须显式指定线程池 —— 项目里 {@code AsyncTaskExecutionServiceImpl.execute}
+ * 已经写成 {@code @Async("aiTaskExecutor")}（见 {@code AsyncTaskConfig}），
+ * 不要依赖默认的 {@code applicationTaskExecutor}。
+ * {@code @Scheduled} 用的是另一个 bean（{@code taskScheduler}），不受影响。
  *
  * @author crx
  * @since 2026-10-10

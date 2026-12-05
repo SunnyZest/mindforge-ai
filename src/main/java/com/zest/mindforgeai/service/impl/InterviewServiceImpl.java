@@ -17,6 +17,7 @@ import com.zest.mindforgeai.client.AiServiceClient.InterviewGenerateRequest;
 import com.zest.mindforgeai.client.AiServiceClient.InterviewReportData;
 import com.zest.mindforgeai.client.AiServiceClient.InterviewReportRequest;
 import com.zest.mindforgeai.common.constant.AuditConstants;
+import com.zest.mindforgeai.common.constant.AiQuotaScene;
 import com.zest.mindforgeai.common.query.SortSupport;
 import com.zest.mindforgeai.common.constant.ErrorCode;
 import com.zest.mindforgeai.common.constant.RecycleResourceType;
@@ -42,6 +43,7 @@ import com.zest.mindforgeai.pojo.vo.JobDetailVO;
 import com.zest.mindforgeai.pojo.vo.PageResultVO;
 import com.zest.mindforgeai.pojo.vo.ResumeDetailVO;
 import com.zest.mindforgeai.service.AuditService;
+import com.zest.mindforgeai.service.AiQuotaService;
 import com.zest.mindforgeai.service.InterviewService;
 import com.zest.mindforgeai.service.JobService;
 import com.zest.mindforgeai.service.KnowledgeBaseService;
@@ -121,6 +123,7 @@ public class InterviewServiceImpl extends ServiceImpl<InterviewMapper, Interview
     private final KnowledgeBaseService knowledgeBaseService;
     private final TransactionTemplate transactionTemplate;
     private final RecycleBinService recycleBinService;
+    private final AiQuotaService aiQuotaService;
 
     public InterviewServiceImpl(InterviewQuestionMapper questionMapper,
                                 InterviewReportMapper reportMapper,
@@ -131,7 +134,8 @@ public class InterviewServiceImpl extends ServiceImpl<InterviewMapper, Interview
                                 JobService jobService,
                                 KnowledgeBaseService knowledgeBaseService,
                                 TransactionTemplate transactionTemplate,
-                                RecycleBinService recycleBinService) {
+                                RecycleBinService recycleBinService,
+                                AiQuotaService aiQuotaService) {
         this.questionMapper = questionMapper;
         this.reportMapper = reportMapper;
         this.aiServiceClient = aiServiceClient;
@@ -142,6 +146,7 @@ public class InterviewServiceImpl extends ServiceImpl<InterviewMapper, Interview
         this.knowledgeBaseService = knowledgeBaseService;
         this.transactionTemplate = transactionTemplate;
         this.recycleBinService = recycleBinService;
+        this.aiQuotaService = aiQuotaService;
     }
 
     @Override
@@ -327,6 +332,7 @@ public class InterviewServiceImpl extends ServiceImpl<InterviewMapper, Interview
                                                                              String resumeText,
                                                                              String jobText) {
         String systemKbIds = knowledgeBaseService.resolveDualTrackKbIds(null);
+        aiQuotaService.consume(AiQuotaScene.INTERVIEW_GENERATE, interview.getUserId());
         InterviewGenerateData data = aiServiceClient.generateQuestions(new InterviewGenerateRequest(
                 String.valueOf(interview.getUserId()),
                 String.valueOf(interview.getId()),
@@ -425,6 +431,7 @@ public class InterviewServiceImpl extends ServiceImpl<InterviewMapper, Interview
 
     private InterviewAnalyzeData invokeAiAnswerAnalysis(Long interviewId, Interview interview,
                                                         InterviewQuestion question, String answer) {
+        aiQuotaService.consume(AiQuotaScene.INTERVIEW_ANSWER, interview.getUserId());
         return aiServiceClient.analyzeAnswer(new InterviewAnalyzeRequest(
                 String.valueOf(interview.getUserId()),
                 String.valueOf(interviewId),
@@ -477,6 +484,7 @@ public class InterviewServiceImpl extends ServiceImpl<InterviewMapper, Interview
             List<InterviewReportRequest.ReportItem> items = buildReportItems(questions);
             String jobTitle = resolveJobTitleForFinish(id, interview.getJobId());
 
+            aiQuotaService.consume(AiQuotaScene.INTERVIEW_REPORT, interview.getUserId());
             InterviewReportData data = aiServiceClient.buildReport(new InterviewReportRequest(
                     String.valueOf(interview.getUserId()),
                     String.valueOf(id),
@@ -703,6 +711,7 @@ public class InterviewServiceImpl extends ServiceImpl<InterviewMapper, Interview
             throw new BizException(ErrorCode.PARAM_INVALID, "重练回答内容不能为空");
         }
 
+        aiQuotaService.consume(AiQuotaScene.INTERVIEW_ANSWER, interview.getUserId());
         InterviewAnalyzeData data = aiServiceClient.analyzeAnswer(new InterviewAnalyzeRequest(
                 String.valueOf(interview.getUserId()),
                 String.valueOf(interview.getId()),

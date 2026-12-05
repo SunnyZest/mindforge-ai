@@ -160,6 +160,13 @@ public abstract class AbstractApiTest {
         if (keys != null && !keys.isEmpty()) {
             redis.delete(keys);
         }
+        // AI 调用配额（mf:ai:quota:*）同样按用户 + 按天累计，跨用例会残留。
+        // 不清的话，跑一轮完整测试就可能把某个场景的额度顶满，
+        // 后续用例全变成 42901，看起来像「AI 功能坏了」。
+        Set<String> aiQuotaKeys = redis.keys("mf:ai:quota:*");
+        if (aiQuotaKeys != null && !aiQuotaKeys.isEmpty()) {
+            redis.delete(aiQuotaKeys);
+        }
     }
 
     /**

@@ -8,6 +8,7 @@ import com.zest.mindforgeai.client.AiServiceClient;
 import com.zest.mindforgeai.client.AiServiceClient.ResumeMatchData;
 import com.zest.mindforgeai.client.AiServiceClient.ResumeMatchRequest;
 import com.zest.mindforgeai.common.constant.AuditConstants;
+import com.zest.mindforgeai.common.constant.AiQuotaScene;
 import com.zest.mindforgeai.common.constant.ErrorCode;
 import com.zest.mindforgeai.common.exception.BizException;
 import com.zest.mindforgeai.mapper.ResumeJobAnalysisMapper;
@@ -17,6 +18,7 @@ import com.zest.mindforgeai.pojo.vo.JobDetailVO;
 import com.zest.mindforgeai.pojo.vo.ResumeDetailVO;
 import com.zest.mindforgeai.pojo.vo.ResumeMatchVO;
 import com.zest.mindforgeai.service.AuditService;
+import com.zest.mindforgeai.service.AiQuotaService;
 import com.zest.mindforgeai.service.JobService;
 import com.zest.mindforgeai.service.ResumeJobAnalysisService;
 import com.zest.mindforgeai.service.ResumeService;
@@ -49,19 +51,22 @@ public class ResumeJobAnalysisServiceImpl
     private final AuditService auditService;
     private final ObjectMapper objectMapper;
     private final TransactionTemplate transactionTemplate;
+    private final AiQuotaService aiQuotaService;
 
     public ResumeJobAnalysisServiceImpl(ResumeService resumeService,
                                         JobService jobService,
                                         AiServiceClient aiClient,
                                         AuditService auditService,
                                         ObjectMapper objectMapper,
-                                        TransactionTemplate transactionTemplate) {
+                                        TransactionTemplate transactionTemplate,
+                                        AiQuotaService aiQuotaService) {
         this.resumeService = resumeService;
         this.jobService = jobService;
         this.aiClient = aiClient;
         this.auditService = auditService;
         this.objectMapper = objectMapper;
         this.transactionTemplate = transactionTemplate;
+        this.aiQuotaService = aiQuotaService;
     }
 
     /**
@@ -87,6 +92,7 @@ public class ResumeJobAnalysisServiceImpl
         }
 
         // ③ 调 AI —— 这一步不占数据库事务
+        aiQuotaService.consume(AiQuotaScene.RESUME_MATCH, SecurityUtils.getUserId());
         ResumeMatchData data = aiClient.matchResume(new ResumeMatchRequest(
                 String.valueOf(SecurityUtils.getUserId()),
                 String.valueOf(resumeId),

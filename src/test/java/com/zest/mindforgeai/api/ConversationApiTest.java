@@ -212,6 +212,26 @@ class ConversationApiTest extends AbstractApiTest {
     // ------------------------------------------------------------ 发消息
 
     @Test
+    @DisplayName("★ 额度用完 → 42901，且不留下「用户发了话但永远没有回答」的孤儿消息")
+    void sendMessageBlockedWhenQuotaExhausted() {
+        long id = create("额度用完的会话");
+        String quotaKey = "mf:ai:quota:" + myUserId + ":CHAT:"
+                + java.time.LocalDate.now().format(java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd"));
+        // 配置里 CHAT 的上限是 150，先顶满，再发一条就该被拒
+        redis.opsForValue().set(quotaKey, "150");
+        try {
+            post(PATH + "/" + id + "/messages", token, Map.of("message", "还能问吗？"))
+                    .assertCode(ErrorCode.TOO_MANY_REQUESTS.getCode());
+
+            Integer messages = jdbc.queryForObject(
+                    "SELECT COUNT(*) FROM chat_message WHERE conversation_id = ?", Integer.class, id);
+            assertThat(messages).as("被额度挡住时不该落库用户消息").isZero();
+        } finally {
+            redis.delete(quotaKey);
+        }
+    }
+
+    @Test
     @DisplayName("★ 发消息：一问一答两条真的落库，回答原样带回")
     void sendMessagePersistsBothSides() {
         long id = create("提问的会话");

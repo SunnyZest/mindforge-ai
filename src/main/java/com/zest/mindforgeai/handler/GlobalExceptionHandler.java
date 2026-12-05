@@ -10,6 +10,7 @@ import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.ConstraintViolation;
 import jakarta.validation.ConstraintViolationException;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.dao.DataAccessException;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpStatus;
@@ -94,22 +95,44 @@ public class GlobalExceptionHandler {
 
     /**
      * 非法参数异常（Java 常用断言/校验兜底） → 40001。
+     * <p>
+     * ⚠️ 默认<b>不回显</b>原始 message：{@code IllegalArgumentException} 也可能来自
+     * JDK / 第三方库（Base64 解码、日期解析、反射参数错误…），原文里常带类名、
+     * 字段名甚至内部路径。需要给用户看的原因，请显式抛 {@link BizException}
+     * （或 {@code ParamInvalidException}）并自带安全文案。
      */
     @ExceptionHandler(IllegalArgumentException.class)
     public ResponseEntity<Result<Void>> handleIllegalArgument(IllegalArgumentException e) {
         log.warn("非法参数异常：{}", e.getMessage());
-        String message = StringUtils.hasText(e.getMessage()) ? e.getMessage() : ErrorCode.PARAM_INVALID.getMessage();
-        return json(HttpStatus.BAD_REQUEST, Result.fail(ErrorCode.PARAM_INVALID, message));
+        return json(HttpStatus.BAD_REQUEST, Result.fail(ErrorCode.PARAM_INVALID));
     }
 
     /**
      * 状态冲突异常（前置状态不满足或状态机校验未通过） → 40902。
+     * <p>
+     * 同样不回显原始 message —— 它可能是 JDK / 容器抛出的内部状态错误。
      */
     @ExceptionHandler(IllegalStateException.class)
     public ResponseEntity<Result<Void>> handleIllegalState(IllegalStateException e) {
         log.warn("业务状态机异常：{}", e.getMessage());
-        String message = StringUtils.hasText(e.getMessage()) ? e.getMessage() : ErrorCode.STATUS_CONFLICT.getMessage();
-        return json(HttpStatus.CONFLICT, Result.fail(ErrorCode.STATUS_CONFLICT, message));
+        return json(HttpStatus.CONFLICT, Result.fail(ErrorCode.STATUS_CONFLICT));
+    }
+
+    /**
+     * 数据库访问异常 → 50001。
+     * <p>
+     * <b>为什么必须单独接</b>：MyBatis-Plus 3.5.9+ 部分场景会把 {@code SQLException}
+     * 包成 {@code MyBatisSystemException} / {@code PersistenceException}，而不是
+     * Spring 的 {@link DataAccessException}；若落到最后的 {@code Exception} 兜底，
+     * 虽然同样只回 50001，但日志里缺少「这是数据库问题」的明确标记。
+     * 这里显式接一层，既能给出稳定的错误码，也方便在日志里按类型聚合。
+     * <p>
+     * ⚠️ 响应体只给通用文案：SQL 原文、表名、列名、连接串一律只进日志。
+     */
+    @ExceptionHandler(DataAccessException.class)
+    public ResponseEntity<Result<Void>> handleDataAccess(DataAccessException e) {
+        log.error("数据库访问异常（SQL/连接/超时等），对外只返回通用错误", e);
+        return json(HttpStatus.INTERNAL_SERVER_ERROR, Result.fail(ErrorCode.SYSTEM_ERROR));
     }
 
     /**

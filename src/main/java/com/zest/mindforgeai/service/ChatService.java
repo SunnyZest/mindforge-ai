@@ -27,17 +27,22 @@ public interface ChatService {
     SendMessageResultVO sendMessage(Long conversationId, SendMessageDTO dto);
 
     /**
-     * 流式提问的前置校验：会话存在、属于当前用户、有关联知识库。
+     * 流式提问的前置校验：会话存在、属于当前用户、有关联知识库，并扣一次 AI 配额。
      * <p>
      * ⚠️ <b>它要在 HTTP 请求线程上调用</b>，不是在推事件的异步线程里 ——
      * 因为 SSE 一旦开始推第一个事件，响应头就发出去了，状态码再也改不了
      * （只能返回 200 + error 事件）。开流之前先把「会话不存在」这类错误拦掉，
      * 前端才能拿到正常的 404 / 409。
      * <p>
+     * ⚠️ <b>配额也必须在这里扣</b>：放到 {@link #chatStream} 里就晚了 ——
+     * 那时响应头已经发出去，额度用完只能变成一条 200 的 error 事件，
+     * 前端无法区分「被限流」和「模型出错」，也就没法给出正确提示。
+     * <p>
      * 代价是这次校验在 {@link #chatStream} 里会再走一遍（多一次主键查询）——
      * 一次索引查询换「错误语义正确」，值得。
      *
-     * @throws com.zest.mindforgeai.common.exception.BizException 会话不存在（404）/ 没关联知识库（409）
+     * @throws com.zest.mindforgeai.common.exception.BizException
+     *         会话不存在（404）/ 没关联知识库（409）/ 配额用完（429）
      */
     void checkStreamable(Long conversationId);
 

@@ -26,6 +26,7 @@ import static org.mockito.Mockito.when;
 class AppStatusApiTest extends AbstractApiTest {
 
     private static final String PATH = "/app/ai/status";
+    private static final String QUOTA_PATH = "/app/ai/quota";
 
     @Test
     @DisplayName("★ 模型已配置 → READY，llmConfigured=true")
@@ -80,5 +81,25 @@ class AppStatusApiTest extends AbstractApiTest {
     @DisplayName("未登录访问 → 401（不是公开接口，只是没挂权限码）")
     void requiresLogin() {
         get(PATH, null).assertCode(ErrorCode.UNAUTHORIZED.getCode());
+    }
+
+    @Test
+    @DisplayName("额度接口：返回全部场景，字段 camelCase，未使用时 used=0")
+    void quotaReturnsAllScenes() {
+        ApiResult res = get(QUOTA_PATH, loginAsUser()).assertSuccess().assertCamelCase();
+
+        assertThat(res.data().isArray()).isTrue();
+        assertThat(res.data().size()).isGreaterThan(0);
+        assertThat(res.data().get(0).path("scene").asText()).isNotBlank();
+        assertThat(res.data().get(0).path("label").asText()).isNotBlank();
+        assertThat(res.data().get(0).path("used").asInt()).isZero();
+        assertThat(res.data().get(0).has("limit")).isTrue();
+        assertThat(res.data().get(0).has("remaining")).isTrue();
+    }
+
+    @Test
+    @DisplayName("额度接口：未登录 → 401（额度是用户私有信息）")
+    void quotaRequiresLogin() {
+        get(QUOTA_PATH, null).assertCode(ErrorCode.UNAUTHORIZED.getCode());
     }
 }

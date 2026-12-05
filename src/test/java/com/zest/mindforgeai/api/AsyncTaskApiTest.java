@@ -218,7 +218,7 @@ class AsyncTaskApiTest extends AbstractApiTest {
     }
 
     @Test
-    @DisplayName("僵尸超时自愈：超过 10 分钟未完成的任务在查询时自动标记 FAILED 并释放活跃态")
+    @DisplayName("僵尸超时自愈：超过 15 分钟未完成的任务在查询时自动标记 FAILED 并释放活跃态")
     void staleTaskAutoHealsToFailed() {
         LocalDateTime twentyMinutesAgo = LocalDateTime.now().minusMinutes(20);
         jdbc.update("""
