@@ -17,6 +17,32 @@ SET NAMES utf8mb4;
 
 
 -- ============================================================
+-- 2026-12-05  异步任务活跃态唯一约束（幂等兜底）
+--
+-- 背景：submitTask 原先靠一段「Redis 加锁 3 秒后自己过期、不释放也不阻塞」的代码
+--       做防重复提交，那段代码实际什么都没拦住：两个并发请求都能通过，
+--       各建一条任务、各调一次大模型 —— 直接烧两份 token。
+--
+-- 做法：应用层先查活跃任务（快路径），数据库唯一索引做最终防线。
+--       MySQL 的唯一索引里 NULL 不参与冲突，所以用生成列把「终态」映射成 NULL，
+--       只让 PENDING / RUNNING 参与唯一性 —— 历史终态任务可以有任意多条。
+--
+-- ⚠️ 若库中已存在同一 (user_id, task_type, biz_id) 的多条活跃任务，
+--    ALTER 会失败。先手工处理掉重复（保留最新一条，其余置 FAILED），再执行本段。
+-- ============================================================
+
+ALTER TABLE `sys_async_task`
+  ADD COLUMN `active_flag` TINYINT
+      GENERATED ALWAYS AS (
+          CASE WHEN `status` IN ('PENDING', 'RUNNING') THEN 1 ELSE NULL END
+      ) STORED
+      COMMENT '活跃态标记：PENDING/RUNNING 为 1，终态为 NULL（NULL 不参与唯一冲突）';
+
+ALTER TABLE `sys_async_task`
+  ADD UNIQUE KEY `uk_user_type_biz_active` (`user_id`, `task_type`, `biz_id`, `active_flag`);
+
+
+-- ============================================================
 -- 2026-11-20  新增智能体工具轨迹分表（chat_message_tool_trace）与用户慢任务表（user_ai_task）
 --
 -- 背景：1. 严禁在 chat_message 主表中存放大体积 JSON，将工具调用轨迹解耦至独立的垂直分表

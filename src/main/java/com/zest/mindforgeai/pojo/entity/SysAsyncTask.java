@@ -1,6 +1,8 @@
 package com.zest.mindforgeai.pojo.entity;
 
 import com.baomidou.mybatisplus.annotation.IdType;
+import com.baomidou.mybatisplus.annotation.FieldStrategy;
+import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
 import io.swagger.v3.oas.annotations.media.Schema;
@@ -59,4 +61,17 @@ public class SysAsyncTask implements Serializable {
 
     @Schema(description = "更新时间")
     private LocalDateTime updatedAt;
+
+    /**
+     * 活跃态标记（数据库生成列，应用侧只读）。
+     * <p>
+     * {@code PENDING / RUNNING} → 1，终态 → NULL。唯一索引
+     * {@code uk_user_type_biz_active} 依赖它实现「同一用户 + 任务类型 + 业务 ID
+     * 最多一条活跃任务」。MySQL 唯一索引中 NULL 互不冲突，所以历史终态任务可以有任意多条。
+     * <p>
+     * ⚠️ 不要手工 set 这个字段：它是 {@code STORED GENERATED} 列，写值会被数据库拒绝。
+     */
+    @Schema(description = "活跃态标记：PENDING/RUNNING 为 1，终态为 NULL（数据库生成列，只读）")
+    @TableField(insertStrategy = FieldStrategy.NEVER, updateStrategy = FieldStrategy.NEVER)
+    private Integer activeFlag;
 }

@@ -1,0 +1,25 @@
+# 构建上下文瘦身：把 target / 日志 / 本地配置挡在镜像之外。
+# 少了这个文件，docker build 会把几十 MB 的 target 和 logs 一起发给 daemon，
+# 既慢又可能把本地密钥打进镜像层。
+
+target/
+logs/
+.git/
+.idea/
+.mvn/
+docs/
+*.md
+!README.md
+
+# 本地真实配置绝不进镜像（含数据库密码、OSS AK、JWT 密钥）
+src/main/resources/application-dev.yml
+src/main/resources/application-local.yml
+.env
+.env.*
+!.env.docker.example
+
+# 本地工具产物
+*.log
+*.tar.gz
+.trae/
+workflows/

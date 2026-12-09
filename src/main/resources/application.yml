@@ -53,6 +53,37 @@ spring:
       username: ${mindforge.datasource.username}
       password: ${mindforge.datasource.password}
 
+  # 数据库版本管理。
+  # 脚本在 src/main/resources/db/migration/V*.sql，启动时自动补齐缺失的版本。
+  #
+  # ⚠️ baseline-on-migrate: true 是给「已经手工建过表的老库」用的：
+  #    遇到非空库且没有 flyway_schema_history 时，先把当前状态记为基线（V1），
+  #    不重跑 V1，之后的 V2、V3 正常执行。新库则会正常执行 V1 建表。
+  # ⚠️ validate-on-migrate: true（默认）会校验已执行脚本的校验和。
+  #    所以 V1 一旦发布就【不能改】—— 改表结构必须新增 V2。
+  #
+  # ★ url / username / password 三项必须显式写，不能只依赖上面的 datasource：
+  #   写了之后 Spring Boot 会给 Flyway 单独建一个连接池（默认 Hikari），
+  #   而不是复用业务用的 Druid。原因是 Flyway 11 的 MySQL 适配器在建立连接时
+  #   会查 performance_schema.user_variables_by_thread，普通业务账号通常没有该库
+  #   的 SELECT 权限；Flyway 自己会吞掉这个异常，但 Druid 会把这条连接标记为
+  #   disabled，紧接着的外键检查查询就报「connection disabled」——启动直接失败。
+  #   换成独立连接池后，这条查询失败只是被忽略，迁移照常进行。
+  # ⚠️ 生产建议配一个【独立迁移账号】（见下方 flyway 的独立配置项）：
+  #    该账号需要目标库的 DDL 权限，业务账号则不需要。生产用环境变量注入：
+  #      MINDFORGE_FLYWAY_USER / MINDFORGE_FLYWAY_PASSWORD
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+    baseline-on-migrate: true
+    baseline-version: 1
+    baseline-description: "existing schema before flyway"
+    # 生产不允许「自动修复校验和」：那会掩盖「有人偷偷改了已发布脚本」这件事
+    clean-disabled: true
+    url: jdbc:mysql://${mindforge.datasource.host}:${mindforge.datasource.port}/${mindforge.datasource.database}?serverTimezone=Asia/Shanghai&useUnicode=true&characterEncoding=utf-8&zeroDateTimeBehavior=convertToNull&useSSL=false&allowPublicKeyRetrieval=true
+    user: ${MINDFORGE_FLYWAY_USER:${mindforge.datasource.username}}
+    password: ${MINDFORGE_FLYWAY_PASSWORD:${mindforge.datasource.password}}
+
   # 邮件（邮箱验证码）。走标准 SMTP，换服务商只改这里，代码不动。
   #
   # ⚠️ QQ 邮箱三个坑：
@@ -277,6 +308,49 @@ springdoc:
 
 knife4j:
   enable: true
+
+# ------------------------------------------------------------------------------
+# 运维端点（Actuator）
+#
+# ★ 刻意用【独立端口 8081】而不是和业务共用 8080：
+#   业务端口在 Nginx 后面暴露给公网，运维端点绝不能跟着出去。
+#   独立端口 + docker-compose 里不映射到宿主机 = 只有容器内网能访问。
+#   要接 Prometheus，就在同一 docker 网络里抓 http://mindforge-backend:8081/actuator/prometheus。
+#
+# ★ 只开白名单端点，不要写 "*"：
+#   env / heapdump / threaddump / configprops 会泄露环境变量、内存快照、
+#   甚至数据库密码 —— 这些在公网等于直接送后台。
+# ------------------------------------------------------------------------------
+management:
+  server:
+    port: ${MANAGEMENT_PORT:8081}
+  endpoints:
+    web:
+      base-path: /actuator
+      exposure:
+        include: health,info,metrics,prometheus
+  endpoint:
+    health:
+      # 健康检查要能说出「哪个依赖挂了」，而不是笼统的 DOWN
+      show-details: when-authorized
+      probes:
+        enabled: true
+    metrics:
+      enabled: true
+  metrics:
+    tags:
+      # 让所有指标带上应用名，多服务接同一个 Prometheus 时能区分
+      application: ${spring.application.name}
+  info:
+    env:
+      enabled: true
+
+# 应用信息（/actuator/info 展示，排查时能一眼看到版本）
+info:
+  app:
+    name: ${spring.application.name}
+    description: MindForge AI 求职工作台
+    java-version: ${java.version}
 
 logging:
   level:

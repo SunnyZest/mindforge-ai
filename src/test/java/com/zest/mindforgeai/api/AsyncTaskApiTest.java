@@ -21,6 +21,8 @@ import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.when;
 
@@ -234,5 +236,27 @@ class AsyncTaskApiTest extends AbstractApiTest {
         ApiResult statusRes = get("/app/tasks/task_stale_1/status", token).assertSuccess();
         assertThat(statusRes.str("status")).isEqualTo(AsyncTaskStatus.FAILED);
         assertThat(statusRes.str("errorMsg")).contains("超时");
+    }
+
+    @Test
+    @DisplayName("★ 数据库唯一索引兜底：同一用户+类型+业务ID 不能同时存在两条活跃任务")
+    void activeTaskUniquenessIsEnforcedByDatabase() {
+        String insert = """
+                INSERT INTO sys_async_task (id, user_id, task_type, biz_id, status, progress, current_stage, created_at, updated_at)
+                VALUES (?, ?, 'RESUME_OPTIMIZE', ?, 'PENDING', 0, 'PENDING', NOW(), NOW())
+                """;
+        jdbc.update(insert, "task_uniq_1", userId(USER_NAME), String.valueOf(resumeId));
+
+        // 第二条活跃任务应当被 uk_user_type_biz_active 拦住 —— 这是并发提交的真正防线，
+        // 不是应用层那段「加锁 3 秒」的代码（它早已删除）。
+        assertThatThrownBy(() ->
+                jdbc.update(insert, "task_uniq_2", userId(USER_NAME), String.valueOf(resumeId)))
+                .isInstanceOf(org.springframework.dao.DuplicateKeyException.class);
+
+        // 终态不参与唯一性：把第一条置成功，就能再建一条新的活跃任务
+        jdbc.update("UPDATE sys_async_task SET status = 'SUCCESS' WHERE id = 'task_uniq_1'");
+        assertThatCode(() ->
+                jdbc.update(insert, "task_uniq_3", userId(USER_NAME), String.valueOf(resumeId)))
+                .doesNotThrowAnyException();
     }
 }

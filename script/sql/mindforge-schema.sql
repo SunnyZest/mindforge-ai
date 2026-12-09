@@ -745,9 +745,13 @@ CREATE TABLE `sys_async_task` (
   `error_msg` VARCHAR(500) NULL COMMENT '失败异常信息',
   `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  `active_flag` TINYINT GENERATED ALWAYS AS (
+      CASE WHEN `status` IN ('PENDING', 'RUNNING') THEN 1 ELSE NULL END
+  ) STORED COMMENT '活跃态标记：PENDING/RUNNING 为 1，终态为 NULL（NULL 不参与唯一冲突）',
   PRIMARY KEY (`id`),
   INDEX `idx_user_biz` (`user_id`, `task_type`, `biz_id`),
-  INDEX `idx_status` (`status`)
+  INDEX `idx_status` (`status`),
+  UNIQUE KEY `uk_user_type_biz_active` (`user_id`, `task_type`, `biz_id`, `active_flag`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='全局AI异步慢任务表';
 
 

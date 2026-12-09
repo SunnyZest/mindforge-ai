@@ -205,6 +205,31 @@
             <version>${druid}</version> <!-- 推荐 1.2.24 或更高 -->
         </dependency>
 
+        <!-- 健康检查 + JVM/线程池指标 + Prometheus 抓取 -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-actuator</artifactId>
+        </dependency>
+        <!--
+            /actuator/prometheus 的格式转换器。
+            ⚠️ 没有它，Actuator 只提供 JSON 形式的 /actuator/metrics，
+               配置里写的 prometheus 端点根本不存在 —— Prometheus 抓不到。
+        -->
+        <dependency>
+            <groupId>io.micrometer</groupId>
+            <artifactId>micrometer-registry-prometheus</artifactId>
+        </dependency>
+
+        <!-- 数据库版本管理。Flyway 10+ 起，MySQL 方言被拆成独立模块，两个都要 -->
+        <dependency>
+            <groupId>org.flywaydb</groupId>
+            <artifactId>flyway-core</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.flywaydb</groupId>
+            <artifactId>flyway-mysql</artifactId>
+        </dependency>
+
     </dependencies>
 
     <build>

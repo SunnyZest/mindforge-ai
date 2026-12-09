@@ -31,6 +31,7 @@ import com.zest.mindforgeai.utils.SecurityUtils;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.core.task.TaskRejectedException;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.http.MediaType;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
@@ -71,7 +72,6 @@ public class AsyncTaskServiceImpl implements AsyncTaskService {
      * 最慢可以跑到 10 分钟以上。这里取 15 分钟，留出余量。
      */
     private static final int STALE_TASK_MINUTES = 15;
-    private static final String LOCK_PREFIX = "mf:task:lock:";
     private static final String CANCEL_KEY_PREFIX = "mf:task:cancel:";
     /** 取消标记的存活时间：比任务本身的最长生命周期再长一点即可，避免 Redis 堆积 */
     private static final Duration CANCEL_FLAG_TTL = Duration.ofHours(2);
@@ -120,9 +120,6 @@ public class AsyncTaskServiceImpl implements AsyncTaskService {
                 userId, dto.getTaskType(), dto.getBizId());
         validateResourceOwnership(userId, type, dto.getBizId(), dto.getParams());
 
-        // Redis 轻量防并发双击锁
-        acquireConcurrentLock(userId, dto.getTaskType(), dto.getBizId());
-
         SysAsyncTask existingTask = findIdempotentTask(userId, dto.getTaskType(), dto.getBizId());
         if (existingTask != null) {
             log.info("[method=submitTask] 命中幂等防并发，复用活跃任务 userId={} taskId={}", userId, existingTask.getId());
@@ -130,7 +127,24 @@ public class AsyncTaskServiceImpl implements AsyncTaskService {
         }
 
         ensureExecutorCapacity();
-        SysAsyncTask task = createAndSaveTask(userId, dto.getTaskType(), dto.getBizId());
+        SysAsyncTask task;
+        try {
+            task = createAndSaveTask(userId, dto.getTaskType(), dto.getBizId());
+        } catch (DuplicateKeyException e) {
+            // ★ 真正的并发兜底在这里，不在上面的 Redis「锁」。
+            //   sys_async_task 上有 (user_id, task_type, biz_id) 的活跃态唯一索引，
+            //   两个请求同时提交时，数据库只会放行一个，另一个撞索引。
+            //   这时把赢家的任务返回给输家，用户看到的是同一个任务，而不是两条重复任务。
+            SysAsyncTask winner = findIdempotentTask(userId, dto.getTaskType(), dto.getBizId());
+            if (winner != null) {
+                log.info("[method=submitTask] 并发提交被唯一索引拦截，复用已有任务 userId={} taskId={}",
+                        userId, winner.getId());
+                return new TaskSubmitResultVO(winner.getId(), winner.getStatus(), type.getEstimatedSeconds());
+            }
+            // 查不到说明赢家刚好已经结束（状态离开活跃态），这次提交本身没有错，让用户重试
+            log.warn("[method=submitTask] 唯一索引冲突但未查到活跃任务，请重试 userId={}", userId);
+            throw new BizException(ErrorCode.STATUS_CONFLICT, "任务正在提交中，请稍后重试");
+        }
         dispatchAfterCommit(task.getId(), userId, username, dto);
         return new TaskSubmitResultVO(task.getId(), task.getStatus(), type.getEstimatedSeconds());
     }
@@ -297,22 +311,6 @@ public class AsyncTaskServiceImpl implements AsyncTaskService {
             throw new ParamInvalidException("不支持的任务类型: " + taskType);
         }
         return type;
-    }
-
-    private void acquireConcurrentLock(Long userId, String taskType, String bizId) {
-        String lockKey = LOCK_PREFIX + userId + ":" + taskType + ":" + bizId;
-        try {
-            Boolean acquired = redis.opsForValue().setIfAbsent(lockKey, "1", Duration.ofSeconds(3));
-            if (Boolean.FALSE.equals(acquired)) {
-                log.warn("[method=acquireConcurrentLock] 并发重复提交，等待已有任务完成 userId={} taskType={} bizId={}",
-                        userId, taskType, bizId);
-                Thread.sleep(100);
-            }
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        } catch (Exception e) {
-            log.debug("[method=acquireConcurrentLock] Redis 加锁降级", e);
-        }
     }
 
     private void markCancelled(String taskId) {
