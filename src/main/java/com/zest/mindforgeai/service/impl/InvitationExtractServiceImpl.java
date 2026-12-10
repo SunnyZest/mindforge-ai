@@ -10,7 +10,7 @@ import com.zest.mindforgeai.pojo.entity.Job;
 import com.zest.mindforgeai.pojo.vo.ExtractedJobEventVO;
 import com.zest.mindforgeai.pojo.vo.InvitationExtractVO;
 import com.zest.mindforgeai.service.InvitationExtractService;
-import com.zest.mindforgeai.utils.SecurityUtils;
+import com.zest.mindforgeai.security.util.SecurityUtils;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;

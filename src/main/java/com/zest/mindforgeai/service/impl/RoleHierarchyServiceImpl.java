@@ -10,7 +10,7 @@ import com.zest.mindforgeai.pojo.entity.SysRole;
 import com.zest.mindforgeai.pojo.entity.SysUserRole;
 import com.zest.mindforgeai.service.AuditService;
 import com.zest.mindforgeai.service.RoleHierarchyService;
-import com.zest.mindforgeai.utils.SecurityUtils;
+import com.zest.mindforgeai.security.util.SecurityUtils;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 

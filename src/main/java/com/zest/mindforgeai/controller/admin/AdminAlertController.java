@@ -5,7 +5,7 @@ import com.zest.mindforgeai.pojo.dto.BatchIdsDTO;
 import com.zest.mindforgeai.pojo.vo.AlertVO;
 import com.zest.mindforgeai.pojo.vo.PageResultVO;
 import com.zest.mindforgeai.service.AlertService;
-import com.zest.mindforgeai.utils.SecurityUtils;
+import com.zest.mindforgeai.security.util.SecurityUtils;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;

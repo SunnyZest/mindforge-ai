@@ -5,7 +5,7 @@ import com.zest.mindforgeai.common.constant.ErrorCode;
 import com.zest.mindforgeai.common.constant.SessionConstants;
 import com.zest.mindforgeai.common.constant.WebConstants;
 import com.zest.mindforgeai.common.result.Result;
-import com.zest.mindforgeai.utils.JwtUtil;
+import com.zest.mindforgeai.security.util.JwtUtil;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -48,6 +48,7 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                                     FilterChain chain)
             throws ServletException, IOException {
 
+        // 从请求头中拿到Authorization
         String header = request.getHeader(WebConstants.HEADER_AUTHORIZATION);
 
         // 1. 没带 token → 不设置认证信息，直接放行
@@ -57,6 +58,7 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
             return;
         }
 
+        // 带了token，从Authorization中提取到token
         String token = header.substring(WebConstants.BEARER_PREFIX.length());
 
         // 2. token 无效（过期 / 篡改 / sub 非数字）→ 同样放行，交给授权层返回 401
@@ -65,6 +67,7 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
             return;
         }
 
+        // token有效，取出userId
         // 3. 用 userId 加载用户：userId 永不变，token 不受用户名变更影响
         Long userId = jwtUtil.extractUserId(token);
 
@@ -76,6 +79,7 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                 && SecurityContextHolder.getContext().getAuthentication() == null) {
             LoginUser loginUser;
             try {
+                //
                 loginUser = customUserDetailsService.loadUserById(userId);
             } catch (UsernameNotFoundException e) {
                 // ★ 用户已经不存在（账号被删）。token 本身还没过期，但它指向的人没了。

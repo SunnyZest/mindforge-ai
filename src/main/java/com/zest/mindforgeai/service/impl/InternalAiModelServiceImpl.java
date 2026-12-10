@@ -5,7 +5,7 @@ import com.zest.mindforgeai.mapper.SysAiModelMapper;
 import com.zest.mindforgeai.pojo.entity.SysAiModel;
 import com.zest.mindforgeai.pojo.vo.AiModelRuntimeVO;
 import com.zest.mindforgeai.service.InternalAiModelService;
-import com.zest.mindforgeai.utils.AesCipher;
+import com.zest.mindforgeai.security.util.AesCipher;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;

@@ -1,4 +1,4 @@
-package com.zest.mindforgeai.utils;
+package com.zest.mindforgeai.common.util;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;

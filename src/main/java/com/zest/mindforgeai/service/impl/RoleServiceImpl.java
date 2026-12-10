@@ -53,14 +53,14 @@ public class RoleServiceImpl extends ServiceImpl<RoleMapper, SysRole> implements
     private final PermissionMapper permissionMapper;
     private final AuditService auditService;
     private final RoleHierarchyService roleHierarchyService;
-    private final com.zest.mindforgeai.security.UserAuthCacheService userAuthCacheService;
+    private final com.zest.mindforgeai.service.UserAuthCacheService userAuthCacheService;
 
     public RoleServiceImpl(RolePermissionMapper rolePermissionMapper,
                            UserRoleMapper userRoleMapper,
                            PermissionMapper permissionMapper,
                            AuditService auditService,
                            RoleHierarchyService roleHierarchyService,
-                           com.zest.mindforgeai.security.UserAuthCacheService userAuthCacheService) {
+                           com.zest.mindforgeai.service.UserAuthCacheService userAuthCacheService) {
         this.rolePermissionMapper = rolePermissionMapper;
         this.userRoleMapper = userRoleMapper;
         this.permissionMapper = permissionMapper;

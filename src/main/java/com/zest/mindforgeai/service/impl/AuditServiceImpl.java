@@ -15,7 +15,7 @@ import com.zest.mindforgeai.pojo.vo.PageResultVO;
 import com.zest.mindforgeai.security.LoginUser;
 import com.zest.mindforgeai.service.AlertService;
 import com.zest.mindforgeai.service.AuditService;
-import com.zest.mindforgeai.utils.SecurityUtils;
+import com.zest.mindforgeai.security.util.SecurityUtils;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;

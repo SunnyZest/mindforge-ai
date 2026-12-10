@@ -1,4 +1,4 @@
-package com.zest.mindforgeai.utils;
+package com.zest.mindforgeai.common.util;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;

@@ -15,7 +15,7 @@ import com.zest.mindforgeai.pojo.vo.PageResultVO;
 import com.zest.mindforgeai.service.AdminKnowledgeService;
 import com.zest.mindforgeai.service.AuditService;
 import com.zest.mindforgeai.service.KnowledgeBaseCascadeService;
-import com.zest.mindforgeai.utils.SecurityUtils;
+import com.zest.mindforgeai.security.util.SecurityUtils;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;

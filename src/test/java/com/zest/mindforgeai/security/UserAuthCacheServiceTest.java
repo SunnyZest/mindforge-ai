@@ -2,6 +2,8 @@ package com.zest.mindforgeai.security;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.zest.mindforgeai.pojo.entity.User;
+import com.zest.mindforgeai.service.UserAuthCacheService;
+import com.zest.mindforgeai.service.impl.UserAuthCacheServiceImpl;
 import com.zest.mindforgeai.service.UserService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;

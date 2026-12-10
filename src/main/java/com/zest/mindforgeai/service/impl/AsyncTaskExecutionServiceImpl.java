@@ -13,7 +13,7 @@ import com.zest.mindforgeai.pojo.dto.ResumeMatchDTO;
 import com.zest.mindforgeai.pojo.dto.ResumeOptimizeDTO;
 import com.zest.mindforgeai.pojo.entity.SysAsyncTask;
 import com.zest.mindforgeai.pojo.vo.AsyncTaskEventVO;
-import com.zest.mindforgeai.service.AsyncTaskBroadcaster;
+import com.zest.mindforgeai.service.support.AsyncTaskBroadcaster;
 import com.zest.mindforgeai.service.AsyncTaskExecutionService;
 import com.zest.mindforgeai.service.InterviewService;
 import com.zest.mindforgeai.service.ResumeJobAnalysisService;

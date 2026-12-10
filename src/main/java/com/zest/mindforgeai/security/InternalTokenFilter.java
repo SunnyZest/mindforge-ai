@@ -49,7 +49,7 @@ public class InternalTokenFilter extends OncePerRequestFilter {
                                     HttpServletResponse response,
                                     FilterChain filterChain) throws ServletException, IOException {
 
-        // ⚠️ 必须用 getServletPath() 而不是 getRequestURI()！
+        // ️   必须用 getServletPath() 而不是 getRequestURI()！
         //    getRequestURI() 包含 context-path，本项目 context-path=/api，
         //    所以拿到的会是 /api/internal/documents/claim，
         //    用 startsWith("/internal/") 判断会永远为 false → 过滤器形同虚设、接口裸奔。

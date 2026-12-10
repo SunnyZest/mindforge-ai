@@ -9,7 +9,7 @@ import com.zest.mindforgeai.pojo.vo.ConfirmTokenVO;
 import com.zest.mindforgeai.security.LoginUser;
 import com.zest.mindforgeai.service.AuditService;
 import com.zest.mindforgeai.service.SecondaryConfirmService;
-import com.zest.mindforgeai.utils.SecurityUtils;
+import com.zest.mindforgeai.security.util.SecurityUtils;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.redis.core.StringRedisTemplate;

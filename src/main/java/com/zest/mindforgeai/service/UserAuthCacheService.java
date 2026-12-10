@@ -1,4 +1,4 @@
-package com.zest.mindforgeai.security;
+package com.zest.mindforgeai.service;
 
 /**
  * 用户鉴权信息 Redis 热点缓存服务。
@@ -11,6 +11,8 @@ package com.zest.mindforgeai.security;
  * @author crx
  * @since 2026-11-21
  */
+import com.zest.mindforgeai.security.LoginUser;
+
 public interface UserAuthCacheService {
 
     /**

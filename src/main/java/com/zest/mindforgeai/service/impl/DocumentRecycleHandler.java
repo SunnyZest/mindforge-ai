@@ -7,7 +7,7 @@ import com.zest.mindforgeai.mapper.DocumentMapper;
 import com.zest.mindforgeai.pojo.dto.DocumentRecyclePayload;
 import com.zest.mindforgeai.pojo.entity.Document;
 import com.zest.mindforgeai.service.RecycleRestoreHandler;
-import com.zest.mindforgeai.utils.DocumentStatusUtils;
+import com.zest.mindforgeai.common.util.DocumentStatusUtils;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;

@@ -16,7 +16,7 @@ import com.zest.mindforgeai.service.FileService;
 import com.zest.mindforgeai.service.LoginAttemptService;
 import com.zest.mindforgeai.service.RefreshTokenService;
 import com.zest.mindforgeai.service.UserProfileService;
-import com.zest.mindforgeai.utils.SecurityUtils;
+import com.zest.mindforgeai.security.util.SecurityUtils;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
@@ -44,14 +44,14 @@ public class UserProfileServiceImpl extends ServiceImpl<UserMapper, User>
     private final AuditService auditService;
     private final FileService fileService;
     private final LoginAttemptService loginAttemptService;
-    private final com.zest.mindforgeai.security.UserAuthCacheService userAuthCacheService;
+    private final com.zest.mindforgeai.service.UserAuthCacheService userAuthCacheService;
 
     public UserProfileServiceImpl(PasswordEncoder passwordEncoder,
                                   RefreshTokenService refreshTokenService,
                                   AuditService auditService,
                                   FileService fileService,
                                   LoginAttemptService loginAttemptService,
-                                  com.zest.mindforgeai.security.UserAuthCacheService userAuthCacheService) {
+                                  com.zest.mindforgeai.service.UserAuthCacheService userAuthCacheService) {
         this.passwordEncoder = passwordEncoder;
         this.refreshTokenService = refreshTokenService;
         this.auditService = auditService;

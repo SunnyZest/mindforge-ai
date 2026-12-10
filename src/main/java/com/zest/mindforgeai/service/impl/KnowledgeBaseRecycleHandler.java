@@ -4,7 +4,7 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.zest.mindforgeai.common.constant.RecycleResourceType;
-import com.zest.mindforgeai.utils.DocumentStatusUtils;
+import com.zest.mindforgeai.common.util.DocumentStatusUtils;
 import com.zest.mindforgeai.mapper.ConversationMapper;
 import com.zest.mindforgeai.mapper.DocumentMapper;
 import com.zest.mindforgeai.pojo.dto.KnowledgeBaseRecyclePayload;

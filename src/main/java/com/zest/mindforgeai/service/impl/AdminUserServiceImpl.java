@@ -30,7 +30,7 @@ import com.zest.mindforgeai.service.LoginAttemptService;
 import com.zest.mindforgeai.service.RefreshTokenService;
 import com.zest.mindforgeai.service.RoleHierarchyService;
 import com.zest.mindforgeai.service.UserService;
-import com.zest.mindforgeai.utils.SecurityUtils;
+import com.zest.mindforgeai.security.util.SecurityUtils;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -74,7 +74,7 @@ public class AdminUserServiceImpl extends ServiceImpl<UserMapper, User> implemen
     private final RoleHierarchyService roleHierarchyService;
     private final RefreshTokenService refreshTokenService;
     private final LoginAttemptService loginAttemptService;
-    private final com.zest.mindforgeai.security.UserAuthCacheService userAuthCacheService;
+    private final com.zest.mindforgeai.service.UserAuthCacheService userAuthCacheService;
 
     public AdminUserServiceImpl(UserRoleMapper userRoleMapper,
                                 RoleMapper roleMapper,
@@ -83,7 +83,7 @@ public class AdminUserServiceImpl extends ServiceImpl<UserMapper, User> implemen
                                 RoleHierarchyService roleHierarchyService,
                                 RefreshTokenService refreshTokenService,
                                 LoginAttemptService loginAttemptService,
-                                com.zest.mindforgeai.security.UserAuthCacheService userAuthCacheService) {
+                                com.zest.mindforgeai.service.UserAuthCacheService userAuthCacheService) {
         this.userRoleMapper = userRoleMapper;
         this.roleMapper = roleMapper;
         this.userService = userService;

@@ -4,7 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.zest.mindforgeai.common.constant.ErrorCode;
 import com.zest.mindforgeai.common.properties.SecurityProperties;
 import com.zest.mindforgeai.common.result.Result;
-import com.zest.mindforgeai.utils.ClientIpResolver;
+import com.zest.mindforgeai.security.util.ClientIpResolver;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -131,6 +131,7 @@ public class RateLimitFilter extends OncePerRequestFilter {
         // 后者包含 context-path（本项目是 /api），拿它做前缀匹配永远不命中
         String path = request.getServletPath();
 
+        // 判断是否为豁免路径，如果是直接放行，不需要进行限流
         if (isExempt(path)) {
             chain.doFilter(request, response);
             return;

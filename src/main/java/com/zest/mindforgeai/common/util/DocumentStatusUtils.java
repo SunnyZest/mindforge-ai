@@ -1,4 +1,4 @@
-package com.zest.mindforgeai.utils;
+package com.zest.mindforgeai.common.util;
 
 import com.zest.mindforgeai.pojo.entity.Document;
 

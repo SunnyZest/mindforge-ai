@@ -10,7 +10,7 @@ import com.zest.mindforgeai.pojo.dto.UserAiTaskUpdateDTO;
 import com.zest.mindforgeai.pojo.entity.UserAiTask;
 import com.zest.mindforgeai.pojo.vo.UserAiTaskVO;
 import com.zest.mindforgeai.service.UserAiTaskService;
-import com.zest.mindforgeai.utils.SecurityUtils;
+import com.zest.mindforgeai.security.util.SecurityUtils;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;

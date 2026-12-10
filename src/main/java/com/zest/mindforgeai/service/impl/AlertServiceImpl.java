@@ -13,7 +13,7 @@ import com.zest.mindforgeai.mapper.AlertMapper;
 import com.zest.mindforgeai.pojo.entity.SysAlert;
 import com.zest.mindforgeai.pojo.vo.AlertVO;
 import com.zest.mindforgeai.pojo.vo.PageResultVO;
-import com.zest.mindforgeai.service.AlertNotifier;
+import com.zest.mindforgeai.service.support.AlertNotifier;
 import com.zest.mindforgeai.service.AlertService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;

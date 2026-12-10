@@ -5,7 +5,7 @@ import com.zest.mindforgeai.pojo.vo.AiQuotaVO;
 import com.zest.mindforgeai.pojo.vo.AiStatusVO;
 import com.zest.mindforgeai.service.AiQuotaService;
 import com.zest.mindforgeai.service.AppStatusService;
-import com.zest.mindforgeai.utils.SecurityUtils;
+import com.zest.mindforgeai.security.util.SecurityUtils;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.web.bind.annotation.GetMapping;

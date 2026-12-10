@@ -1,4 +1,4 @@
-package com.zest.mindforgeai.service;
+package com.zest.mindforgeai.service.support;
 
 import com.zest.mindforgeai.pojo.vo.AsyncTaskEventVO;
 import lombok.extern.slf4j.Slf4j;

@@ -13,7 +13,7 @@ import com.zest.mindforgeai.pojo.vo.PromptGroupVO;
 import com.zest.mindforgeai.pojo.vo.PromptVO;
 import com.zest.mindforgeai.service.AdminPromptService;
 import com.zest.mindforgeai.service.AuditService;
-import com.zest.mindforgeai.utils.SecurityUtils;
+import com.zest.mindforgeai.security.util.SecurityUtils;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;

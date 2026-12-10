@@ -24,7 +24,7 @@ import com.zest.mindforgeai.pojo.vo.PageResultVO;
 import com.zest.mindforgeai.service.AdminDocumentService;
 import com.zest.mindforgeai.service.AuditService;
 import com.zest.mindforgeai.service.FileService;
-import com.zest.mindforgeai.utils.DocumentStatusUtils;
+import com.zest.mindforgeai.common.util.DocumentStatusUtils;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;

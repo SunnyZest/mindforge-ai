@@ -49,7 +49,7 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
     private final VerificationCodeService verificationCodeService;
     private final RefreshTokenService refreshTokenService;
     private final AuditService auditService;
-    private final com.zest.mindforgeai.security.UserAuthCacheService userAuthCacheService;
+    private final com.zest.mindforgeai.service.UserAuthCacheService userAuthCacheService;
 
     public UserServiceImpl(PasswordEncoder passwordEncoder,
                            UserRoleMapper userRoleMapper,
@@ -58,7 +58,7 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements Us
                            VerificationCodeService verificationCodeService,
                            RefreshTokenService refreshTokenService,
                            AuditService auditService,
-                           com.zest.mindforgeai.security.UserAuthCacheService userAuthCacheService) {
+                           com.zest.mindforgeai.service.UserAuthCacheService userAuthCacheService) {
         this.passwordEncoder = passwordEncoder;
         this.userRoleMapper = userRoleMapper;
         this.roleMapper = roleMapper;

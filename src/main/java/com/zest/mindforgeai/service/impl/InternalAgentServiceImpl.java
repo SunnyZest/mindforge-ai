@@ -21,7 +21,7 @@ import com.zest.mindforgeai.pojo.vo.AgentRuntimeConfigVO;
 import com.zest.mindforgeai.pojo.vo.AgentSkillRuntimeVO;
 import com.zest.mindforgeai.pojo.vo.AgentToolRuntimeVO;
 import com.zest.mindforgeai.service.InternalAgentService;
-import com.zest.mindforgeai.utils.AesCipher;
+import com.zest.mindforgeai.security.util.AesCipher;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;

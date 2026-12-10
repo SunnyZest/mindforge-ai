@@ -1,4 +1,4 @@
-package com.zest.mindforgeai.handler;
+package com.zest.mindforgeai.common.web;
 
 import com.zest.mindforgeai.common.constant.WebConstants;
 import com.zest.mindforgeai.common.context.TraceIdHolder;

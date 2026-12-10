@@ -7,7 +7,7 @@ import com.zest.mindforgeai.common.constant.AuditConstants;
 import com.zest.mindforgeai.common.constant.ErrorCode;
 import com.zest.mindforgeai.common.constant.RecycleResourceType;
 import com.zest.mindforgeai.common.exception.BizException;
-import com.zest.mindforgeai.utils.SecurityUtils;
+import com.zest.mindforgeai.security.util.SecurityUtils;
 import com.zest.mindforgeai.mapper.JobEventMapper;
 import com.zest.mindforgeai.mapper.JobMapper;
 import com.zest.mindforgeai.pojo.dto.JobEventSaveDTO;

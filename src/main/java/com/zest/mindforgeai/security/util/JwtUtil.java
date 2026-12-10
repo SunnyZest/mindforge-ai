@@ -1,4 +1,4 @@
-package com.zest.mindforgeai.utils;
+package com.zest.mindforgeai.security.util;
 
 import com.zest.mindforgeai.common.constant.JwtConstants;
 import com.zest.mindforgeai.common.properties.JwtProperties;

@@ -2,6 +2,7 @@ package com.zest.mindforgeai.security;
 
 import com.zest.mindforgeai.common.constant.RoleConstants;
 import com.zest.mindforgeai.pojo.entity.User;
+import com.zest.mindforgeai.service.UserAuthCacheService;
 import com.zest.mindforgeai.service.UserService;
 import org.springframework.security.core.GrantedAuthority;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;

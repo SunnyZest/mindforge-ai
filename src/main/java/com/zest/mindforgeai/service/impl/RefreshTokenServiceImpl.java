@@ -12,7 +12,7 @@ import com.zest.mindforgeai.mapper.RefreshTokenMapper;
 import com.zest.mindforgeai.pojo.entity.SysRefreshToken;
 import com.zest.mindforgeai.pojo.vo.SessionVO;
 import com.zest.mindforgeai.service.RefreshTokenService;
-import com.zest.mindforgeai.utils.UserAgentParser;
+import com.zest.mindforgeai.common.util.UserAgentParser;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;

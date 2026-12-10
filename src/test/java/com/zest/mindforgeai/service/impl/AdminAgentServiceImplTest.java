@@ -12,10 +12,11 @@ import com.zest.mindforgeai.pojo.entity.SysAgentSkill;
 import com.zest.mindforgeai.pojo.entity.SysAgentTool;
 import com.zest.mindforgeai.pojo.vo.AgentToolVO;
 import com.zest.mindforgeai.service.AuditService;
-import com.zest.mindforgeai.utils.AesCipher;
+import com.zest.mindforgeai.security.util.AesCipher;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.data.redis.core.RedisTemplate;
 
 import java.util.List;
 import java.util.Map;

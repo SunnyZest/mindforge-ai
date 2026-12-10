@@ -9,7 +9,7 @@ import com.zest.mindforgeai.pojo.vo.GrowthTrendVO;
 import com.zest.mindforgeai.pojo.vo.InterviewMistakeStatsVO;
 import com.zest.mindforgeai.service.GrowthService;
 import com.zest.mindforgeai.service.InterviewService;
-import com.zest.mindforgeai.utils.SecurityUtils;
+import com.zest.mindforgeai.security.util.SecurityUtils;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 

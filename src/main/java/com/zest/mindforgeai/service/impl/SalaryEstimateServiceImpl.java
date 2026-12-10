@@ -20,7 +20,7 @@ import com.zest.mindforgeai.pojo.vo.SalaryEstimateVO;
 import com.zest.mindforgeai.service.AuditService;
 import com.zest.mindforgeai.service.AiQuotaService;
 import com.zest.mindforgeai.service.SalaryEstimateService;
-import com.zest.mindforgeai.utils.SecurityUtils;
+import com.zest.mindforgeai.security.util.SecurityUtils;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;

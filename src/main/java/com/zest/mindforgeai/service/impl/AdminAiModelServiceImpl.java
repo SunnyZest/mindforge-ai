@@ -14,7 +14,7 @@ import com.zest.mindforgeai.pojo.vo.AiEffectiveConfigVO;
 import com.zest.mindforgeai.pojo.vo.AiModelVO;
 import com.zest.mindforgeai.service.AdminAiModelService;
 import com.zest.mindforgeai.service.AuditService;
-import com.zest.mindforgeai.utils.AesCipher;
+import com.zest.mindforgeai.security.util.AesCipher;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
