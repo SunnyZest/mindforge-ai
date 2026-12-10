@@ -13,7 +13,7 @@
 | Python AI | `D:\pythoncode\mindforge-ai-service` | 解析 / 分块 / 向量化 / 检索 / 生成 / Agent 工具循环 | 不连业务库、不判权限、不持存储密钥 |
 | Vue 前端 | `D:\Vue\mindforge` | 双端（user / admin）+ 共享类型与主题 | 不做业务规则判定 |
 
-规模：Java 192 个接口 / 建表语句 40 条（库内 38 张表）/ 60 条权限码（app 31 + admin 29）/ 663 个测试；
+规模：Java 192 个接口 / 38 张业务表 / 60 条权限码（app 31 + admin 29）/ 59 个测试类 664 个用例；
 Python 42 个模块；前端 238 个源文件（user 22 视图 + admin 15 视图）。
 
 ---
@@ -126,15 +126,17 @@ Tomcat → context-path /api 被剥掉
 | 任务 | `sys_async_task` `user_ai_task` |
 | Agent | `sys_agent_tool` `sys_agent_skill` |
 
-⚠️ 没有 Flyway / Liquibase：建表与增量都靠 `script/sql/` 手工执行。
+⚠️ 已接入 Flyway：`src/main/resources/db/migration/V1__baseline_schema.sql` 在启动时自动建表；
+`script/sql/` 保留为不启用 Flyway 时的参考脚本与历史增量记录，改动表结构应新增 `V2__xxx.sql` 而不是改 V1。
 
 ### 2.6 异步长任务（最容易被问到的部分）
 
 ```text
 submitTask (@Transactional)
-  ├─ 校验归属 → Redis 防双击锁 → 幂等查活跃任务
+  ├─ 校验归属 → 幂等查活跃任务（快路径）
   ├─ 线程池水位检查（池满 → 42901）
   ├─ insert sys_async_task (PENDING)
+  │    └─ 并发撞 uk_user_type_biz_active → 捕获 DuplicateKeyException，复用赢家任务
   └─ dispatchAfterCommit ──► 事务提交后 ──► @Async execute()
                                               ├─ 检查取消标记（排队期间可能已取消）
                                               ├─ 分阶段 updateStage + SSE 广播

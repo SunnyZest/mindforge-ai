@@ -8,6 +8,7 @@ import com.zest.mindforgeai.security.JwtAuthenticationFilter;
 import jakarta.servlet.DispatcherType;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.boot.actuate.autoconfigure.security.servlet.EndpointRequest;
 import org.springframework.security.authentication.AuthenticationManager;
 import org.springframework.security.config.annotation.authentication.configuration.AuthenticationConfiguration;
 import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
@@ -105,6 +106,11 @@ public class SecurityConfig {
                         .dispatcherTypeMatchers(DispatcherType.ASYNC).permitAll()
                         // 白名单：相当于 excludePathPatterns
                         .requestMatchers(PUBLIC_URLS).permitAll()
+                        // 运维端点：Actuator 跑在【独立端口 8081】，只在内网/容器网络可达，
+                        // 因此这里放行。⚠️ 不能放行主端口上的 /actuator/** ——
+                        //    那种写法在「管理与业务同端口」的部署下会把指标直接暴露到公网。
+                        //    EndpointRequest 只会匹配真正的 Actuator 端点，不会误放行业务路径。
+                        .requestMatchers(EndpointRequest.toAnyEndpoint()).permitAll()
                         // 内部接口：不走 JWT —— 调用方是 Python AI 服务，它没有用户身份，
                         // 也不该有（文档 §十七：Python 不参与用户认证）。
                         // 这里放行后由 InternalTokenFilter 校验 X-Service-Token。

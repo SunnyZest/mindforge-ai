@@ -9,6 +9,13 @@
 #   ② 关掉限流和登录锁定 —— 测试会反复打同一个接口，开着会被自己限流挡住
 #   ③ 关掉定时任务 —— FilePurgeTask 会真的去删 OSS 对象
 
+# 管理端口固定 8081 会和本机其他服务撞车（例如 VMware 的 vmnat 就常驻 8081），
+# 表现为整批用例在启动上下文时报 "Port 8081 was already in use"。
+# 置 0 = 随机端口，测试不关心具体是哪个。
+management:
+  server:
+    port: 0
+
 mindforge:
   datasource:
     # ⚠️ 只改库名，host/port/账号密码都继承 dev

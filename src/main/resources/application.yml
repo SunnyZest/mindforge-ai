@@ -331,8 +331,11 @@ management:
         include: health,info,metrics,prometheus
   endpoint:
     health:
-      # 健康检查要能说出「哪个依赖挂了」，而不是笼统的 DOWN
-      show-details: when-authorized
+      # 健康检查要能说出「哪个依赖挂了」，而不是笼统的 DOWN。
+      # ★ 用 always 而不是 when-authorized：管理端口没有登录态（端点是 permitAll），
+      #   写成 when-authorized 等于【永远不显示】明细，排查时只剩一个 "UP"。
+      #   安全性靠「独立端口 + 不对公网映射」保证，不靠鉴权。
+      show-details: always
       probes:
         enabled: true
     metrics:

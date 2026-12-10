@@ -66,9 +66,9 @@
 | 异步长任务 | ✅ 可用（单实例） | 事务提交后派发、数据库活跃态唯一索引防并发重复提交、Redis 取消标记、终态条件更新、15 分钟僵尸任务自愈 |
 | AI 成本闸门 | ✅ 已加 | 按用户 + 场景 + 自然日的调用配额（聊天 / 解析 / 优化 / 面试 / 薪酬估算），缓存命中不扣；首页支持额度告急提示 |
 | 数据库版本管理 | ✅ 已接入 Flyway | `src/main/resources/db/migration/V1__baseline_schema.sql`；`baseline-on-migrate: true` 兼容存量库，使用独立 Hikari 连接池规避 Druid 与 Flyway 11 的 `performance_schema` 权限冲突 |
-| 可观测性 | ⚠️ 基础指标就绪 | 已接入 Actuator + Micrometer Prometheus，独立 `8081` 端口暴露 `health / info / metrics / prometheus`；尚无分布式链路追踪后端与 Grafana 面板 |
+| 可观测性 | ✅ 已实测 | Actuator + Micrometer Prometheus，独立 `8081` 端口暴露 `health / info / metrics / prometheus`；`/actuator/health` 可返回 db / redis / diskSpace / mail 明细，`/actuator/prometheus` 输出 JVM、线程池、HTTP 与 Spring Security 指标。尚无链路追踪后端与 Grafana 面板 |
 | 容器化构建 | ✅ 多阶段源码构建 | `Dockerfile` 已改为 `maven:3.9-eclipse-temurin-21-alpine` 多阶段编译，无需提前 `mvn package`；但 Compose 启动前仍需先构建前端 `dist` 并配置 `.env` |
-| 自动化测试 | ✅ 60 个测试类 | 需本地 MySQL（`mindforge_test`）与 Redis（最近一次完整执行共 663 用例通过，见提交 `c2a65ee`；`@TempDir` 用例在受限沙箱下可能因系统临时目录不可写而失败） |
+| 自动化测试 | ✅ 59 个测试类 / 664 用例全绿 | 需本地 MySQL（`mindforge_test`）与 Redis；`mvn test` 实测 664 通过、0 失败。Windows 上若 `@TempDir` 落在不可写的系统临时目录，加 `-DargLine="-Djava.io.tmpdir=<项目>/target/tmp"` |
 | 多实例部署 | ❌ 未支持 | SSE 广播器与面试防重入 `inFlightIds` 为 JVM 进程内状态，多副本会丢事件或重复调用模型 |
 
 上线公网或扩容前仍需补齐：多实例会话/事件一致性（如改用 Redis Pub/Sub）、用户自助注销入口、备份与回滚演练。
@@ -199,7 +199,7 @@ mindforge-ai/
 ├── src/main/resources/
 │   ├── db/migration/            # Flyway 迁移脚本（V1__baseline_schema.sql 等）
 │   └── application*.yml         # 主配置与环境配置
-├── src/test/java/               # 自动化测试套件（60 个测试类）
+├── src/test/java/               # 自动化测试套件（59 个测试类 / 664 个用例）
 ├── script/sql/                  # 全量参考 SQL 与早期增量脚本
 ├── docs/                        # 架构图、全景地图与截图
 ├── docker-compose.yml           # 全栈 Docker Compose 编排
@@ -258,10 +258,13 @@ docker compose up -d --build
 
 #### 步骤一：数据库与中间件
 ```bash
+# 只需要一个空库；表结构、索引与种子数据由 Flyway 在应用启动时执行 V1 建好
 mysql -uroot -p -e "CREATE DATABASE mindforge DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;"
-# 启动后 Flyway 会自动执行 V1__baseline_schema.sql；也可手工导入 script/sql/mindforge-schema.sql
 ```
-同时确保本地 Redis 已启动（`application-dev.yml` 默认端口见本地配置）。
+> - 存量库（已经手工建过表）同样可以直接接入：`baseline-on-migrate: true` 会把它记为基线 V1，不重跑建表脚本。
+> - `script/sql/mindforge-schema.sql` 仍保留，作为「不启用 Flyway 时」的全量参考脚本，两者内容需保持同步。
+
+同时确保本地 Redis 已启动（端口与密码见 `application-dev.yml`）。
 
 #### 步骤二：启动 Java 后端（`:8080`，Actuator 在 `:8081`）
 ```bash
@@ -302,7 +305,12 @@ pnpm dev                # 同时拉起用户端 (:5173) 与管理端 (:5174)
 ```
 
 - 外部大模型、邮件发送与对象存储（OSS）在测试中已 Mock，不消耗真实 Token。
-- 集成测试会连接**真实的 MySQL（`mindforge_test`）与 Redis**，用于验证事务提交后派发、唯一索引防重、限流计数等并发逻辑；运行前需先创建 `mindforge_test` 库。
+- 集成测试会连接**真实的 MySQL（`mindforge_test`）与 Redis**，用于验证事务提交后派发、唯一索引防重、限流计数等并发逻辑；运行前只需创建空库 `mindforge_test`，表结构由 Flyway 在启动时自动建好。
+- 当前规模：**59 个测试类、664 个用例**，最近一次完整执行 664 通过 / 0 失败。
+- Windows 上如果报 `@TempDir` 相关 `AccessDeniedException`（系统临时目录不可写），加上：
+  ```bash
+  ./mvnw test -DargLine="-Djava.io.tmpdir=$(pwd)/target/tmp"
+  ```
 
 ---
 
@@ -323,7 +331,27 @@ pnpm dev                # 同时拉起用户端 (:5173) 与管理端 (:5174)
 }
 ```
 
-### 3. 核心错误码
+### 3. 运维端点（Actuator）
+
+管理端点在**独立端口 `8081`**（`management.server.port`），与业务端口 `8080` 分离：
+
+| 端点 | 用途 |
+| :--- | :--- |
+| `/actuator/health` | 依赖健康状态，含 db / redis / diskSpace / mail 明细；支持 `liveness` / `readiness` 探针 |
+| `/actuator/info` | 应用名、描述、Java 版本 |
+| `/actuator/metrics` | 指标列表（JSON 形式） |
+| `/actuator/prometheus` | Prometheus 抓取格式，含 JVM、线程池、HTTP、Spring Security 指标 |
+
+```bash
+curl http://localhost:8081/actuator/health
+curl http://localhost:8081/actuator/prometheus
+```
+
+> ⚠️ **安全边界**：只暴露上述 4 个端点，`env` / `heapdump` / `configprops` 等一律不开（会泄露环境变量与数据库密码）。
+> 安全性依赖「独立端口 + 不映射到公网」：Docker Compose 里后端只 `expose 8080`，Prometheus 需在同一容器网络内抓取。
+> 业务端口上的 `/api/actuator/**` 仍走 JWT 鉴权，不会被误放行。
+
+### 4. 核心错误码
 | 状态码 | 英文常量 | 默认提示信息 | 说明 |
 | :--- | :--- | :--- | :--- |
 | **`0`** | `SUCCESS` | 操作成功 | 正常返回 |
