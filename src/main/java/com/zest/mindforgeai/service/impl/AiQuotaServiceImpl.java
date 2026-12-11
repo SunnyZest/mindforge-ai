@@ -5,8 +5,10 @@ import com.zest.mindforgeai.common.constant.ErrorCode;
 import com.zest.mindforgeai.common.exception.BizException;
 import com.zest.mindforgeai.common.properties.AiQuotaProperties;
 import com.zest.mindforgeai.pojo.vo.AiQuotaVO;
+import com.zest.mindforgeai.service.AbuseGuardService;
 import com.zest.mindforgeai.service.AiQuotaService;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 
@@ -37,14 +39,22 @@ public class AiQuotaServiceImpl implements AiQuotaService {
 
     private final StringRedisTemplate redis;
     private final AiQuotaProperties properties;
+    private final AbuseGuardService abuseGuardService;
 
-    public AiQuotaServiceImpl(StringRedisTemplate redis, AiQuotaProperties properties) {
+    public AiQuotaServiceImpl(@Qualifier("guardStringRedisTemplate") StringRedisTemplate redis,
+                              AiQuotaProperties properties,
+                              AbuseGuardService abuseGuardService) {
         this.redis = redis;
         this.properties = properties;
+        this.abuseGuardService = abuseGuardService;
     }
 
     @Override
     public void consume(String scene, Long userId) {
+        // 分钟级限速、token 预算、全局预算、紧急开关都在这里统一前置。
+        // 即使 quota.enabled=false，kill switch 仍然生效。
+        abuseGuardService.assertAiAllowed(scene, userId);
+
         if (!properties.isEnabled() || userId == null) {
             return;
         }
@@ -127,6 +137,7 @@ public class AiQuotaServiceImpl implements AiQuotaService {
     private String sceneLabel(String scene) {
         return switch (scene) {
             case "CHAT" -> "AI 对话";
+            case "RAG_SEARCH" -> "知识库检索";
             case "RESUME_PARSE" -> "简历解析";
             case "RESUME_OPTIMIZE" -> "简历优化";
             case "JOB_PARSE" -> "职位解析";
@@ -135,6 +146,7 @@ public class AiQuotaServiceImpl implements AiQuotaService {
             case "INTERVIEW_ANSWER" -> "面试作答评分";
             case "INTERVIEW_REPORT" -> "面试报告";
             case "SALARY_ESTIMATE" -> "薪资估算";
+            case "INVITATION_EXTRACT" -> "面试邀约识别";
             default -> scene;
         };
     }

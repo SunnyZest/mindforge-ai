@@ -5,6 +5,7 @@ import com.zest.mindforgeai.common.constant.ErrorCode;
 import com.zest.mindforgeai.common.exception.BizException;
 import com.zest.mindforgeai.common.properties.AiQuotaProperties;
 import com.zest.mindforgeai.pojo.vo.AiQuotaVO;
+import com.zest.mindforgeai.service.AbuseGuardService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -47,6 +48,9 @@ class AiQuotaServiceImplTest {
     @Mock
     private ValueOperations<String, String> valueOperations;
 
+    @Mock
+    private AbuseGuardService abuseGuardService;
+
     private AiQuotaProperties properties;
     private AiQuotaServiceImpl quotaService;
 
@@ -56,7 +60,7 @@ class AiQuotaServiceImplTest {
         properties.setEnabled(true);
         properties.setDefaultDailyLimit(100);
         properties.setDailyLimits(Map.of(AiQuotaScene.CHAT, 3));
-        quotaService = new AiQuotaServiceImpl(redis, properties);
+        quotaService = new AiQuotaServiceImpl(redis, properties, abuseGuardService);
     }
 
     @Test

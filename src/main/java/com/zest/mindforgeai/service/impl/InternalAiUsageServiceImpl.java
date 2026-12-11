@@ -3,6 +3,7 @@ package com.zest.mindforgeai.service.impl;
 import com.zest.mindforgeai.mapper.AiUsageRecordMapper;
 import com.zest.mindforgeai.pojo.dto.AiUsageReportDTO;
 import com.zest.mindforgeai.pojo.entity.AiUsageRecord;
+import com.zest.mindforgeai.service.AbuseGuardService;
 import com.zest.mindforgeai.service.InternalAiUsageService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -30,9 +31,12 @@ public class InternalAiUsageServiceImpl implements InternalAiUsageService {
     private static final int MAX_ERROR = 1000;
 
     private final AiUsageRecordMapper usageMapper;
+    private final AbuseGuardService abuseGuardService;
 
-    public InternalAiUsageServiceImpl(AiUsageRecordMapper usageMapper) {
+    public InternalAiUsageServiceImpl(AiUsageRecordMapper usageMapper,
+                                      AbuseGuardService abuseGuardService) {
         this.usageMapper = usageMapper;
+        this.abuseGuardService = abuseGuardService;
     }
 
     @Override
@@ -42,9 +46,10 @@ public class InternalAiUsageServiceImpl implements InternalAiUsageService {
             int completion = nz(dto.completionTokens());
             // total 以调用方给的为准；没给就自己加（embedding 只有 prompt，也走这条）
             int total = dto.totalTokens() != null ? dto.totalTokens() : prompt + completion;
+            Long userId = parseUserId(dto.userId());
 
             usageMapper.insert(new AiUsageRecord()
-                    .setUserId(parseUserId(dto.userId()))
+                    .setUserId(userId)
                     .setRequestId(truncate(dto.requestId(), MAX_REQUEST_ID))
                     .setScene(truncate(dto.scene(), MAX_SCENE))
                     .setProvider(truncate(dto.provider(), MAX_PROVIDER))
@@ -58,6 +63,10 @@ public class InternalAiUsageServiceImpl implements InternalAiUsageService {
                     .setStatus(SUCCESS.equals(dto.status()) ? SUCCESS : FAILED)
                     .setErrorMessage(truncate(dto.errorMessage(), MAX_ERROR))
                     .setCreatedAt(LocalDateTime.now()));
+
+            // 真正的 token 数只有 Python 看得到，记账后同步累加到预算计数器。
+            // 这是「事后记账」：允许少量超支，兜底靠分钟级限速与单次输入上限。
+            abuseGuardService.recordTokens(userId, dto.scene(), total);
         } catch (RuntimeException e) {
             // ⚠️ 这里【必须吞掉】。对 Python 来说这是 fire-and-forget 的上报，
             //    它不关心落库结果；但如果我们往外抛，Python 那边会看到一次 500，

@@ -21,6 +21,15 @@ mindforge:
     # ⚠️ 只改库名，host/port/账号密码都继承 dev
     database: mindforge_test
 
+  ai:
+    guard:
+      # 关掉 AI 成本防护：测试会反复用同一账号打 AI 接口，
+      # 分钟级限速 / 新账号冷却会把正常用例误伤成 429。
+      # 防护逻辑由 AbuseGuardServiceTest 单测覆盖。
+      enabled: false
+      # 测试里关掉状态缓存，避免上一个用例的 READY/OFFLINE 结果串到下一个用例
+      app-status-cache-seconds: 0
+
   security:
     rate-limit:
       # 关掉的理由：认证接口只有 10 次/分钟，而测试里登录调用很密集，

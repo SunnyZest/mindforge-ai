@@ -129,6 +129,19 @@ mybatis-plus:
       logic-not-delete-value: 0
 
 mindforge:
+  # 安全计数器专用 Redis（配额/限流/登录锁定）。
+  # 留空 = 回退主 Redis；生产建议独立实例 + noeviction，避免 allkeys-lru 淘汰安全键。
+  guard-redis:
+    host: ${MINDFORGE_GUARD_REDIS_HOST:}
+    port: ${MINDFORGE_GUARD_REDIS_PORT:6380}
+    password: ${MINDFORGE_GUARD_REDIS_PASSWORD:}
+    database: ${MINDFORGE_GUARD_REDIS_DATABASE:0}
+
+  # 单用户存储配额（MB）；对 LOCAL / OSS / MINIO 都生效，<=0 表示不限。
+  storage:
+    per-user-quota-mb: ${MINDFORGE_STORAGE_PER_USER_QUOTA_MB:500}
+    per-user-max-files: ${MINDFORGE_STORAGE_PER_USER_MAX_FILES:2000}
+
   # 高危操作告警（mindforge.alert.*）。
   #   webhook-url   告警外推地址（企业微信 / 钉钉自定义机器人的 text 格式）。
   #                 留空 = 只入库不外推；生产建议配置，否则又回到「没人主动看等于没有」。
@@ -293,6 +306,37 @@ mindforge:
         INTERVIEW_ANSWER: 120
         INTERVIEW_REPORT: 20
         SALARY_ESTIMATE: 20
+        RAG_SEARCH: 200
+        INVITATION_EXTRACT: 100
+
+    # AI 成本与滥用防护（分钟级、token 预算、全站预算、kill switch、并发/注册）。
+    # 与上面的 quota 叠加：quota 管「每天多少次」，guard 管「多快 / 多少 token / 何时停」。
+    guard:
+      enabled: ${MINDFORGE_AI_GUARD_ENABLED:true}
+      kill-switch: ${MINDFORGE_AI_GUARD_KILL_SWITCH:false}
+      global-daily-token-budget: ${MINDFORGE_AI_GUARD_GLOBAL_DAILY_TOKENS:5000000}
+      per-user-daily-token-budget: ${MINDFORGE_AI_GUARD_PER_USER_DAILY_TOKENS:500000}
+      global-daily-call-budget: ${MINDFORGE_AI_GUARD_GLOBAL_DAILY_CALLS:20000}
+      stream-max-per-user: ${MINDFORGE_AI_GUARD_STREAM_MAX_PER_USER:2}
+      async-max-per-user: ${MINDFORGE_AI_GUARD_ASYNC_MAX_PER_USER:2}
+      new-account-cooldown-minutes: ${MINDFORGE_AI_GUARD_NEW_ACCOUNT_COOLDOWN_MINUTES:30}
+      registration-daily-per-ip: ${MINDFORGE_AI_GUARD_REGISTRATION_DAILY_PER_IP:20}
+      verification-daily-per-ip: ${MINDFORGE_AI_GUARD_VERIFICATION_DAILY_PER_IP:50}
+      app-status-cache-seconds: ${MINDFORGE_AI_GUARD_APP_STATUS_CACHE_SECONDS:10}
+      default-per-minute-limit: ${MINDFORGE_AI_GUARD_DEFAULT_PM:10}
+      blocked-email-domains: ${MINDFORGE_AI_GUARD_BLOCKED_EMAIL_DOMAINS:}
+      per-minute-limits:
+        CHAT: ${MINDFORGE_AI_GUARD_PM_CHAT:6}
+        RAG_SEARCH: ${MINDFORGE_AI_GUARD_PM_RAG_SEARCH:20}
+        RESUME_PARSE: ${MINDFORGE_AI_GUARD_PM_RESUME_PARSE:2}
+        RESUME_OPTIMIZE: ${MINDFORGE_AI_GUARD_PM_RESUME_OPTIMIZE:2}
+        JOB_PARSE: ${MINDFORGE_AI_GUARD_PM_JOB_PARSE:4}
+        RESUME_MATCH: ${MINDFORGE_AI_GUARD_PM_RESUME_MATCH:2}
+        INTERVIEW_GENERATE: ${MINDFORGE_AI_GUARD_PM_INTERVIEW_GENERATE:2}
+        INTERVIEW_ANSWER: ${MINDFORGE_AI_GUARD_PM_INTERVIEW_ANSWER:10}
+        INTERVIEW_REPORT: ${MINDFORGE_AI_GUARD_PM_INTERVIEW_REPORT:2}
+        SALARY_ESTIMATE: ${MINDFORGE_AI_GUARD_PM_SALARY_ESTIMATE:2}
+        INVITATION_EXTRACT: ${MINDFORGE_AI_GUARD_PM_INVITATION_EXTRACT:6}
 
 springdoc:
   api-docs:

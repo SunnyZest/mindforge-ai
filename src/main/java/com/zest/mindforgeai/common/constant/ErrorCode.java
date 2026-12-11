@@ -82,6 +82,8 @@ public enum ErrorCode {
     VECTOR_DB_ERROR(50203, "向量数据库异常"),
     /** 邮件通道异常（SMTP 未配置 / 服务商拒绝）。和 502xx 分开：这不是 AI 的问题 */
     EMAIL_SEND_FAILED(50301, "验证码邮件发送失败，请稍后重试"),
+    /** AI 成本止损开关被打开（管理端紧急操作） */
+    AI_GUARD_DISABLED(50302, "AI 服务已暂停"),
     AI_SERVICE_TIMEOUT(50401, "AI 服务超时");
 
     /** 错误码 */
