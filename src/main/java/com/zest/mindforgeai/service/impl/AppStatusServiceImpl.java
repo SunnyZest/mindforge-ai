@@ -1,10 +1,16 @@
 package com.zest.mindforgeai.service.impl;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.zest.mindforgeai.client.AiServiceClient;
+import com.zest.mindforgeai.common.properties.AiGuardProperties;
 import com.zest.mindforgeai.pojo.vo.AiStatusVO;
 import com.zest.mindforgeai.service.AppStatusService;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.util.StringUtils;
+
+import java.time.Duration;
 
 /**
  * AI 能力状态实现。
@@ -25,14 +31,33 @@ public class AppStatusServiceImpl implements AppStatusService {
     /** AI 服务连不上 / 探测超时 */
     private static final String STATUS_OFFLINE = "OFFLINE";
 
-    private final AiServiceClient aiClient;
+    private static final String CACHE_KEY = "mf:app:ai-status";
 
-    public AppStatusServiceImpl(AiServiceClient aiClient) {
+    private final AiServiceClient aiClient;
+    private final StringRedisTemplate redis;
+    private final ObjectMapper objectMapper;
+    private final AiGuardProperties guardProperties;
+
+    public AppStatusServiceImpl(AiServiceClient aiClient,
+                                StringRedisTemplate redis,
+                                ObjectMapper objectMapper,
+                                AiGuardProperties guardProperties) {
         this.aiClient = aiClient;
+        this.redis = redis;
+        this.objectMapper = objectMapper;
+        this.guardProperties = guardProperties;
     }
 
     @Override
     public AiStatusVO aiStatus() {
+        int cacheSeconds = guardProperties.getAppStatusCacheSeconds();
+        if (cacheSeconds > 0) {
+            AiStatusVO cached = readCache();
+            if (cached != null) {
+                return cached;
+            }
+        }
+
         AiStatusVO vo = new AiStatusVO();
 
         try {
@@ -58,6 +83,36 @@ public class AppStatusServiceImpl implements AppStatusService {
             vo.setLlmConfigured(false);
         }
 
+        if (cacheSeconds > 0) {
+            writeCache(vo, cacheSeconds);
+        }
         return vo;
+    }
+
+    /**
+     * 首页状态徽章是公开/高频接口，每次直接打 Python 会被脚本当成免费探测入口。
+     * 10 秒缓存足够让徽章「看起来实时」，又能把 Python 探测次数压到个位数/分钟。
+     */
+    private AiStatusVO readCache() {
+        try {
+            String json = redis.opsForValue().get(CACHE_KEY);
+            if (!StringUtils.hasText(json)) {
+                return null;
+            }
+            return objectMapper.readValue(json, AiStatusVO.class);
+        } catch (Exception e) {
+            log.debug("读取 AI 状态缓存失败，按未命中处理：{}", e.getMessage());
+            return null;
+        }
+    }
+
+    private void writeCache(AiStatusVO vo, int cacheSeconds) {
+        try {
+            redis.opsForValue().set(CACHE_KEY,
+                    objectMapper.writeValueAsString(vo),
+                    Duration.ofSeconds(cacheSeconds));
+        } catch (Exception e) {
+            log.debug("写入 AI 状态缓存失败（不影响本次结果）：{}", e.getMessage());
+        }
     }
 }

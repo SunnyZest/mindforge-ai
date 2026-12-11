@@ -5,6 +5,7 @@ import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.zest.mindforgeai.common.constant.ErrorCode;
 import com.zest.mindforgeai.common.exception.BizException;
+import com.zest.mindforgeai.common.properties.StorageProperties;
 import com.zest.mindforgeai.mapper.SysFileMapper;
 import com.zest.mindforgeai.pojo.entity.SysFile;
 import com.zest.mindforgeai.pojo.vo.StoredFileVO;
@@ -41,9 +42,11 @@ public class FileServiceImpl extends ServiceImpl<SysFileMapper, SysFile> impleme
     private static final DateTimeFormatter DATE_PATH = DateTimeFormatter.ofPattern("yyyy/MM");
 
     private final FileStorageService storageService;
+    private final StorageProperties storageProperties;
 
-    public FileServiceImpl(FileStorageService storageService) {
+    public FileServiceImpl(FileStorageService storageService, StorageProperties storageProperties) {
         this.storageService = storageService;
+        this.storageProperties = storageProperties;
     }
 
     @Override
@@ -72,6 +75,7 @@ public class FileServiceImpl extends ServiceImpl<SysFileMapper, SysFile> impleme
             throw new BizException(ErrorCode.PARAM_INVALID, "上传文件内容不能为空");
         }
         Long userId = SecurityUtils.getUserId();
+        ensureUserFileCount(userId);
         String hash = HashUtils.sha256Hex(content);
         if (!StringUtils.hasText(originalName)) {
             originalName = "unnamed";
@@ -94,7 +98,10 @@ public class FileServiceImpl extends ServiceImpl<SysFileMapper, SysFile> impleme
                     contentType, content.length, hash, bizType);
         }
 
-        // 文件未上传
+        // 文件未上传 —— 真正要落盘前先看个人配额，避免单个账号把磁盘写满。
+        // 秒传路径不占新物理空间，所以放在 existing 判断之后。
+        ensureUserStorageQuota(userId, content.length);
+
         String objectKey = buildObjectKey(bizType, userId, originalName);
         StoredFileVO stored = storageService.upload(objectKey, content, contentType);
 
@@ -136,6 +143,48 @@ public class FileServiceImpl extends ServiceImpl<SysFileMapper, SysFile> impleme
     }
 
     /* ---------- 内部工具 ---------- */
+
+    /**
+     * 个人文件记录数上限。
+     * <p>
+     * 秒传命中时不会新增物理对象，但每次仍会写一条 sys_file 记录；
+     * 不限制的话，脚本可以用同一份内容把表刷大。
+     */
+    private void ensureUserFileCount(Long userId) {
+        int maxFiles = storageProperties.getPerUserMaxFiles();
+        if (maxFiles <= 0) {
+            return;
+        }
+        Long count = baseMapper.countFilesByUserId(userId);
+        long current = count == null ? 0L : count;
+        if (current >= maxFiles) {
+            log.warn("用户文件记录数已达上限 userId={} count={} max={}", userId, current, maxFiles);
+            throw new BizException(ErrorCode.FILE_TOO_LARGE,
+                    "个人文件数量已达上限，请删除不需要的文件后重试");
+        }
+    }
+
+    /**
+     * 个人存储配额。
+     * <p>
+     * 这是「检查后写入」，并发上传最多多放过一个文件；配额是防滥用边界，
+     * 不是精确计费，没必要为它加分布式锁。真正的硬限制还有单文件 50MB 和磁盘水位。
+     */
+    private void ensureUserStorageQuota(Long userId, long incomingBytes) {
+        long quotaMb = storageProperties.getPerUserQuotaMb();
+        if (quotaMb <= 0) {
+            return;
+        }
+        Long used = baseMapper.sumFileSizeByUserId(userId);
+        long usedBytes = used == null ? 0L : used;
+        long quotaBytes = quotaMb * 1024L * 1024L;
+        if (usedBytes + incomingBytes > quotaBytes) {
+            log.warn("用户存储配额不足 userId={} usedMB={} incomingMB={} quotaMB={}",
+                    userId, usedBytes / (1024 * 1024), incomingBytes / (1024 * 1024), quotaMb);
+            throw new BizException(ErrorCode.FILE_TOO_LARGE,
+                    "个人存储空间不足，请删除不需要的文件后重试");
+        }
+    }
 
     /**
      * objectKey 命名规则：{@code {业务}/{userId}/{yyyy}/{MM}/{uuid}.{ext}}

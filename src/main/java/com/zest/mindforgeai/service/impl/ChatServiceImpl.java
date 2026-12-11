@@ -414,6 +414,10 @@ public class ChatServiceImpl implements ChatService {
             return vo;
         }
 
+        // 检索不是 LLM 生成，但 query embedding / rerank 仍是按量计费的外部调用。
+        // 之前这里没有配额，脚本可以按 IP 限流上限无限刷 —— 现在纳入统一闸门。
+        aiQuotaService.consume(AiQuotaScene.RAG_SEARCH, SecurityUtils.getUserId());
+
         AiServiceClient.SearchData data = aiClient.search(new AiServiceClient.SearchRequest(
                 String.valueOf(SecurityUtils.getUserId()),
                 effectiveKbIds,

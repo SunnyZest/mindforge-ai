@@ -2,6 +2,7 @@ package com.zest.mindforgeai.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.zest.mindforgeai.client.AiServiceClient;
+import com.zest.mindforgeai.common.constant.AiQuotaScene;
 import com.zest.mindforgeai.common.constant.ErrorCode;
 import com.zest.mindforgeai.common.exception.BizException;
 import com.zest.mindforgeai.mapper.JobMapper;
@@ -9,9 +10,11 @@ import com.zest.mindforgeai.pojo.dto.InvitationExtractDTO;
 import com.zest.mindforgeai.pojo.entity.Job;
 import com.zest.mindforgeai.pojo.vo.ExtractedJobEventVO;
 import com.zest.mindforgeai.pojo.vo.InvitationExtractVO;
+import com.zest.mindforgeai.service.AiQuotaService;
 import com.zest.mindforgeai.service.InvitationExtractService;
 import com.zest.mindforgeai.security.util.SecurityUtils;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
@@ -129,13 +132,16 @@ public class InvitationExtractServiceImpl implements InvitationExtractService {
     private final AiServiceClient aiServiceClient;
     private final StringRedisTemplate redis;
     private final JobMapper jobMapper;
+    private final AiQuotaService aiQuotaService;
 
     public InvitationExtractServiceImpl(AiServiceClient aiServiceClient,
-                                        StringRedisTemplate redis,
-                                        JobMapper jobMapper) {
+                                        @Qualifier("guardStringRedisTemplate") StringRedisTemplate redis,
+                                        JobMapper jobMapper,
+                                        AiQuotaService aiQuotaService) {
         this.aiServiceClient = aiServiceClient;
         this.redis = redis;
         this.jobMapper = jobMapper;
+        this.aiQuotaService = aiQuotaService;
     }
 
     @Override
@@ -147,6 +153,8 @@ public class InvitationExtractServiceImpl implements InvitationExtractService {
         String fileType = byFile ? normalizeFileType(dto.getFileType()) : null;
         String text = byFile ? null : trimToNull(dto.getText());
         validateInput(byFile, fileType, text, dto.getContentBase64());
+        // 统一闸门：分钟级限速 + token/全局预算 + kill switch；原有的每小时 20 次继续保留。
+        aiQuotaService.consume(AiQuotaScene.INVITATION_EXTRACT, userId);
         checkQuota(userId);
 
         AiServiceClient.InvitationExtractData data = invokeAiExtract(userId, byFile, fileType, text, dto.getContentBase64());

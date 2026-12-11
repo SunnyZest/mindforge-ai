@@ -95,4 +95,23 @@
           AND deleted = 1
     </update>
 
+    <!--
+      个人存储配额：汇总未删除文件大小。
+      ⚠️ sys_file 没有 @TableLogic，MP 不会自动加 deleted = 0，这里必须显式过滤。
+    -->
+    <select id="sumFileSizeByUserId" resultType="java.lang.Long">
+        SELECT COALESCE(SUM(file_size), 0)
+        FROM sys_file
+        WHERE user_id = #{userId}
+          AND deleted = 0
+    </select>
+
+    <!-- 个人文件记录数：秒传也会新增记录，必须限制 -->
+    <select id="countFilesByUserId" resultType="java.lang.Long">
+        SELECT COUNT(*)
+        FROM sys_file
+        WHERE user_id = #{userId}
+          AND deleted = 0
+    </select>
+
 </mapper>

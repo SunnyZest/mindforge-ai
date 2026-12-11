@@ -50,4 +50,15 @@ public interface SysFileMapper extends BaseMapper<SysFile> {
 
     /** 给受保护的文件续期，避免它反复占满清理批次 */
     int touchDeletedAt(@Param("id") Long id);
+
+    /**
+     * 汇总某用户未删除文件占用的字节数，用于个人存储配额校验。
+     * <p>
+     * ⚠️ {@code sys_file} 没有 {@code @TableLogic}，MP 不会自动加 {@code deleted = 0}，
+     * 所以这条自定义 SQL 必须显式过滤，否则会把回收窗口内的文件也算进去。
+     */
+    Long sumFileSizeByUserId(@Param("userId") Long userId);
+
+    /** 某用户未删除文件记录数，用于限制秒传刷记录。 */
+    Long countFilesByUserId(@Param("userId") Long userId);
 }

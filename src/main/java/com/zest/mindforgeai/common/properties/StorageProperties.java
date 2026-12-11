@@ -33,6 +33,22 @@ public class StorageProperties {
     /** 清理任务的 cron，默认每天 03:20 */
     private String purgeCron = "0 20 3 * * ?";
 
+    /**
+     * 单用户存储配额（MB），对 LOCAL / OSS / MINIO 都生效；<= 0 表示不限。
+     * <p>
+     * 只靠「全局磁盘剩余空间」挡不住单个账号把盘写满 —— 攻击者可以持续上传，
+     * 直到整个服务不可写。按用户汇总 {@code sys_file.file_size} 才是正确的边界。
+     */
+    private long perUserQuotaMb = 500;
+
+    /**
+     * 单用户文件记录数上限；<= 0 表示不限。
+     * <p>
+     * 秒传不会新增物理对象，但会新增一条 {@code sys_file} 记录 ——
+     * 不限制的话，脚本可以用同一份内容无限刷记录，把表撑大。
+     */
+    private int perUserMaxFiles = 2000;
+
     private Oss oss = new Oss();
 
     private Local local = new Local();

@@ -12,6 +12,7 @@ import com.zest.mindforgeai.pojo.entity.Document;
 import com.zest.mindforgeai.pojo.entity.DocumentChunk;
 import com.zest.mindforgeai.pojo.vo.DocumentClaimVO;
 import com.zest.mindforgeai.pojo.vo.DocumentVectorPurgeVO;
+import com.zest.mindforgeai.service.AbuseGuardService;
 import com.zest.mindforgeai.service.FileStorageService;
 import com.zest.mindforgeai.service.InternalDocumentService;
 import lombok.extern.slf4j.Slf4j;
@@ -46,20 +47,30 @@ public class InternalDocumentServiceImpl implements InternalDocumentService {
     private final DocumentChunkMapper chunkMapper;
     private final FileStorageService storageService;
     private final InternalApiProperties properties;
+    private final AbuseGuardService abuseGuardService;
 
     public InternalDocumentServiceImpl(DocumentMapper documentMapper,
                                        DocumentChunkMapper chunkMapper,
                                        FileStorageService storageService,
-                                       InternalApiProperties properties) {
+                                       InternalApiProperties properties,
+                                       AbuseGuardService abuseGuardService) {
         this.documentMapper = documentMapper;
         this.chunkMapper = chunkMapper;
         this.storageService = storageService;
         this.properties = properties;
+        this.abuseGuardService = abuseGuardService;
     }
 
     @Override
     @Transactional(rollbackFor = Exception.class)
     public List<DocumentClaimVO> claimPending(int limit) {
+        // 后台解析/向量化不经过用户级配额。kill switch 打开或全局预算耗尽时，
+        // 不再向 Python 派发新文档，避免「已经停用 AI」但流水线继续烧 embedding。
+        if (abuseGuardService.shouldPauseBackgroundAi()) {
+            log.warn("[method=claimPending] AI 已停用或全局 token 预算耗尽，暂停派发文档");
+            return List.of();
+        }
+
         // 上限兜底：防止 Python 一次要 10000 条把两边都压垮
         int safeLimit = Math.min(Math.max(1, limit), properties.getClaimLimit());
 
