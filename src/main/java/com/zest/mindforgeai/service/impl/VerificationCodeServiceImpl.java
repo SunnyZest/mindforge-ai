@@ -8,6 +8,7 @@ import com.zest.mindforgeai.mapper.UserMapper;
 import com.zest.mindforgeai.service.VerificationCodeSender;
 import com.zest.mindforgeai.service.VerificationCodeService;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
@@ -62,7 +63,7 @@ public class VerificationCodeServiceImpl implements VerificationCodeService {
     private final UserMapper userMapper;
     private final List<VerificationCodeSender> senders;
 
-    public VerificationCodeServiceImpl(StringRedisTemplate redis,
+    public VerificationCodeServiceImpl(@Qualifier("guardStringRedisTemplate") StringRedisTemplate redis,
                                        VerificationProperties properties,
                                        UserMapper userMapper,
                                        List<VerificationCodeSender> senderList) {

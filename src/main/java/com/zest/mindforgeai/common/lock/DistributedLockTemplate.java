@@ -1,6 +1,7 @@
 package com.zest.mindforgeai.common.lock;
 
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.stereotype.Component;
@@ -28,7 +29,7 @@ public class DistributedLockTemplate {
     private final StringRedisTemplate redis;
     private final DefaultRedisScript<Long> unlockScript;
 
-    public DistributedLockTemplate(StringRedisTemplate redis) {
+    public DistributedLockTemplate(@Qualifier("guardStringRedisTemplate") StringRedisTemplate redis) {
         this.redis = redis;
         this.unlockScript = new DefaultRedisScript<>(UNLOCK_LUA, Long.class);
     }

@@ -82,6 +82,40 @@ services:
       - mindforge-net
 
   # ----------------------------------------------------------------------------
+  # 2.1 安全计数器专用 Redis（配额 / 限流 / 登录锁定）
+  #
+  # ★ noeviction：内存满时拒绝写入，而不是淘汰键 —— 安全键被 LRU 洗掉，
+  #   等于配额和限流直接失效。它只存小计数器，64MB 足够。
+  # ★ 只绑回环；后端通过容器网络访问。密码复用 REDIS_PASSWORD，
+  #   避免升级时还要新增一个必填密钥。
+  # ----------------------------------------------------------------------------
+  guard-redis:
+    image: redis:7-alpine
+    container_name: mindforge-guard-redis
+    restart: unless-stopped
+    command: >
+      redis-server
+      --requirepass ${REDIS_PASSWORD:?请在 .env 设置 REDIS_PASSWORD}
+      --appendonly yes
+      --maxmemory 64mb
+      --maxmemory-policy noeviction
+    environment:
+      TZ: Asia/Shanghai
+    ports:
+      # 只绑回环，公网连不上；容器内仍走 6379
+      - "127.0.0.1:${GUARD_REDIS_PORT:-6380}:6379"
+    volumes:
+      - guard_redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD}", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+    networks:
+      - mindforge-net
+
+  # ----------------------------------------------------------------------------
   # 3. MinIO 对象存储 (S3 兼容，可选)
   #
   # 默认采用 LOCAL 本地磁盘存储（零额外成本）；如需本地 S3 兼容存储，可使用
@@ -145,6 +179,8 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      guard-redis:
+        condition: service_healthy
     volumes:
       # 本地文件存储持久化目录（持久化简历与文档）
       - local_files_data:/app/data/files
@@ -160,6 +196,22 @@ services:
       MINDFORGE_REDIS_HOST: redis
       MINDFORGE_REDIS_PORT: 6379
       MINDFORGE_REDIS_PASSWORD: ${REDIS_PASSWORD:?请在 .env 设置 REDIS_PASSWORD}
+      # ---- 安全计数器专用 Redis（guard）----
+      MINDFORGE_GUARD_REDIS_HOST: guard-redis
+      MINDFORGE_GUARD_REDIS_PORT: 6379
+      MINDFORGE_GUARD_REDIS_PASSWORD: ${REDIS_PASSWORD:?请在 .env 设置 REDIS_PASSWORD}
+      MINDFORGE_GUARD_REDIS_DATABASE: 0
+      # ---- AI 成本防护（可按服务器预算调整）----
+      MINDFORGE_AI_GUARD_GLOBAL_DAILY_TOKENS: ${MINDFORGE_AI_GUARD_GLOBAL_DAILY_TOKENS:-5000000}
+      MINDFORGE_AI_GUARD_PER_USER_DAILY_TOKENS: ${MINDFORGE_AI_GUARD_PER_USER_DAILY_TOKENS:-500000}
+      MINDFORGE_AI_GUARD_GLOBAL_DAILY_CALLS: ${MINDFORGE_AI_GUARD_GLOBAL_DAILY_CALLS:-20000}
+      MINDFORGE_AI_GUARD_STREAM_MAX_PER_USER: ${MINDFORGE_AI_GUARD_STREAM_MAX_PER_USER:-2}
+      MINDFORGE_AI_GUARD_ASYNC_MAX_PER_USER: ${MINDFORGE_AI_GUARD_ASYNC_MAX_PER_USER:-2}
+      MINDFORGE_AI_GUARD_NEW_ACCOUNT_COOLDOWN_MINUTES: ${MINDFORGE_AI_GUARD_NEW_ACCOUNT_COOLDOWN_MINUTES:-30}
+      MINDFORGE_AI_GUARD_REGISTRATION_DAILY_PER_IP: ${MINDFORGE_AI_GUARD_REGISTRATION_DAILY_PER_IP:-20}
+      MINDFORGE_AI_GUARD_VERIFICATION_DAILY_PER_IP: ${MINDFORGE_AI_GUARD_VERIFICATION_DAILY_PER_IP:-50}
+      MINDFORGE_STORAGE_PER_USER_QUOTA_MB: ${MINDFORGE_STORAGE_PER_USER_QUOTA_MB:-500}
+      MINDFORGE_STORAGE_PER_USER_MAX_FILES: ${MINDFORGE_STORAGE_PER_USER_MAX_FILES:-2000}
       # ---- Python AI 服务 ----
       MINDFORGE_AI_SERVICE_BASE_URL: http://ai-service:8000
       # Java ↔ Python 双向调用的共享令牌（两边必须同一个值）
@@ -257,6 +309,8 @@ volumes:
     name: mindforge_mysql_data
   redis_data:
     name: mindforge_redis_data
+  guard_redis_data:
+    name: mindforge_guard_redis_data
   local_files_data:
     name: mindforge_local_files_data
   minio_data:

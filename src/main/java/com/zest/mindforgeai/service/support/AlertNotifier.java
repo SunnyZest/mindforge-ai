@@ -4,7 +4,7 @@ import com.zest.mindforgeai.common.properties.AlertProperties;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.MediaType;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
-import org.springframework.stereotype.Service;
+import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 
 import java.time.Duration;
@@ -21,14 +21,14 @@ import java.time.Duration;
  * <p>
  * <b>为什么用虚拟线程</b>：推送是 fire-and-forget，主请求不该等它；
  * Java 21 的虚拟线程让「起了就不管」不需要维护线程池的生命周期。
- * ⚠️ 代价是进程退出时在飞的推送可能发不出去 —— 丢一两条通知可接受，
+ *  代价是进程退出时在飞的推送可能发不出去 —— 丢一两条通知可接受，
  * 告警本体已经在库里了。
  *
  * @author crx
  * @since 2026-10-11
  */
 @Slf4j
-@Service
+@Component
 public class AlertNotifier {
 
     /** webhook 正文上限：企业微信 text 内容上限 2048 字节，留出 JSON 结构的余量 */

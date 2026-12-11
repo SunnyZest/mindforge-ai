@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.zest.mindforgeai.common.properties.SecurityProperties;
 import com.zest.mindforgeai.security.RateLimitFilter;
 import com.zest.mindforgeai.security.util.ClientIpResolver;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -37,7 +38,7 @@ public class WebFilterConfig {
             SecurityProperties properties,
             ClientIpResolver ipResolver,
             ObjectMapper objectMapper,
-            StringRedisTemplate redis) {
+            @Qualifier("guardStringRedisTemplate") StringRedisTemplate redis) {
 
         FilterRegistrationBean<RateLimitFilter> registration =
                 new FilterRegistrationBean<>(

@@ -5,6 +5,7 @@ import com.zest.mindforgeai.common.exception.BizException;
 import com.zest.mindforgeai.common.properties.SecurityProperties;
 import com.zest.mindforgeai.service.LoginAttemptService;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 
@@ -38,7 +39,8 @@ public class LoginAttemptServiceImpl implements LoginAttemptService {
     private final SecurityProperties properties;
     private final StringRedisTemplate redis;
 
-    public LoginAttemptServiceImpl(SecurityProperties properties, StringRedisTemplate redis) {
+    public LoginAttemptServiceImpl(SecurityProperties properties,
+                                   @Qualifier("guardStringRedisTemplate") StringRedisTemplate redis) {
         this.properties = properties;
         this.redis = redis;
     }
