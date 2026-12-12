@@ -6,7 +6,6 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.zest.mindforgeai.common.constant.AsyncTaskStatus;
 import com.zest.mindforgeai.common.constant.AsyncTaskType;
 import com.zest.mindforgeai.common.constant.ErrorCode;
-import com.zest.mindforgeai.common.context.TraceIdHolder;
 import com.zest.mindforgeai.common.exception.BizException;
 import com.zest.mindforgeai.common.exception.ParamInvalidException;
 import com.zest.mindforgeai.common.exception.ResourceNotFoundException;
@@ -23,10 +22,11 @@ import com.zest.mindforgeai.pojo.vo.AsyncTaskEventVO;
 import com.zest.mindforgeai.pojo.vo.AsyncTaskStatusVO;
 import com.zest.mindforgeai.pojo.vo.AsyncTaskVO;
 import com.zest.mindforgeai.pojo.vo.TaskSubmitResultVO;
-import com.zest.mindforgeai.service.support.AsyncTaskBroadcaster;
+import com.zest.mindforgeai.service.AbuseGuardService;
 import com.zest.mindforgeai.service.AsyncTaskExecutionService;
 import com.zest.mindforgeai.service.AsyncTaskService;
 import com.zest.mindforgeai.service.UserAiTaskService;
+import com.zest.mindforgeai.service.support.AsyncTaskBroadcaster;
 import com.zest.mindforgeai.security.util.SecurityUtils;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -35,8 +35,6 @@ import org.springframework.dao.DuplicateKeyException;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.http.MediaType;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
-import org.springframework.security.core.context.SecurityContext;
-import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
@@ -86,6 +84,7 @@ public class AsyncTaskServiceImpl implements AsyncTaskService {
     private final StringRedisTemplate redis;
     private final UserAiTaskService userAiTaskService;
     private final ThreadPoolTaskExecutor aiTaskExecutor;
+    private final AbuseGuardService abuseGuardService;
 
     public AsyncTaskServiceImpl(SysAsyncTaskMapper taskMapper,
                                 AsyncTaskExecutionService asyncExecutionService,
@@ -96,7 +95,8 @@ public class AsyncTaskServiceImpl implements AsyncTaskService {
                                 InterviewMapper interviewMapper,
                                 StringRedisTemplate redis,
                                 UserAiTaskService userAiTaskService,
-                                @Qualifier("aiTaskExecutor") ThreadPoolTaskExecutor aiTaskExecutor) {
+                                @Qualifier("aiTaskExecutor") ThreadPoolTaskExecutor aiTaskExecutor,
+                                AbuseGuardService abuseGuardService) {
         this.taskMapper = taskMapper;
         this.asyncExecutionService = asyncExecutionService;
         this.broadcaster = broadcaster;
@@ -107,6 +107,7 @@ public class AsyncTaskServiceImpl implements AsyncTaskService {
         this.redis = redis;
         this.userAiTaskService = userAiTaskService;
         this.aiTaskExecutor = aiTaskExecutor;
+        this.abuseGuardService = abuseGuardService;
     }
 
     @Override
@@ -124,6 +125,21 @@ public class AsyncTaskServiceImpl implements AsyncTaskService {
         if (existingTask != null) {
             log.info("[method=submitTask] 命中幂等防并发，复用活跃任务 userId={} taskId={}", userId, existingTask.getId());
             return new TaskSubmitResultVO(existingTask.getId(), existingTask.getStatus(), type.getEstimatedSeconds());
+        }
+
+        // ★ 每用户活跃任务上限：防止一个账号通过提交大量不同的 bizId 占满队列，
+        //   让其他用户的任务排不进来。这里用 DB 计数（多实例一致），
+        //   并发窗口最多多放行一两个，真正的硬上限仍是线程池 + 队列。
+        int maxActivePerUser = abuseGuardService.getAsyncMaxPerUser();
+        if (maxActivePerUser > 0) {
+            long activeTasks = taskMapper.selectCount(Wrappers.<SysAsyncTask>lambdaQuery()
+                    .eq(SysAsyncTask::getUserId, userId)
+                    .in(SysAsyncTask::getStatus, AsyncTaskStatus.PENDING, AsyncTaskStatus.RUNNING)
+                    .ge(SysAsyncTask::getCreatedAt, LocalDateTime.now().minusMinutes(STALE_TASK_MINUTES)));
+            if (activeTasks >= maxActivePerUser) {
+                throw new BizException(ErrorCode.TOO_MANY_REQUESTS,
+                        "后台任务数已达上限，请等待当前任务完成后再试");
+            }
         }
 
         ensureExecutorCapacity();
@@ -408,11 +424,10 @@ public class AsyncTaskServiceImpl implements AsyncTaskService {
     }
 
     private void dispatchExecution(String taskId, Long userId, String username, TaskSubmitDTO dto) {
-        SecurityContext securityContext = SecurityContextHolder.getContext();
-        String traceId = TraceIdHolder.get();
         try {
+            // SecurityContext / TraceId 由 aiTaskExecutor 的 TaskDecorator 在提交时捕获
             asyncExecutionService.execute(taskId, userId, username, dto.getTaskType(),
-                    dto.getBizId(), dto.getParams(), securityContext, traceId);
+                    dto.getBizId(), dto.getParams());
         } catch (TaskRejectedException e) {
             // 线程池已满：任务行已经提交，绝不能让它永远停在 PENDING。
             // 这里吞掉异常（afterCommit 抛异常会污染已完成的事务提交），改为把任务置为失败，

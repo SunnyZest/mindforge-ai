@@ -12,8 +12,10 @@ import com.zest.mindforgeai.pojo.vo.ConversationVO;
 import com.zest.mindforgeai.pojo.vo.PageResultVO;
 import com.zest.mindforgeai.pojo.vo.SendMessageResultVO;
 import com.zest.mindforgeai.pojo.vo.SourceVO;
+import com.zest.mindforgeai.service.AbuseGuardService;
 import com.zest.mindforgeai.service.ChatService;
 import com.zest.mindforgeai.service.ConversationService;
+import com.zest.mindforgeai.security.util.SecurityUtils;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletResponse;
@@ -25,8 +27,6 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 import org.springframework.security.access.prepost.PreAuthorize;
-import org.springframework.security.core.context.SecurityContext;
-import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -64,14 +64,17 @@ public class ConversationController {
     private final ConversationService conversationService;
     private final ChatService chatService;
     private final ThreadPoolTaskExecutor chatStreamExecutor;
+    private final AbuseGuardService abuseGuardService;
 
     public ConversationController(ConversationService conversationService,
                                   ChatService chatService,
                                   @Qualifier("chatStreamExecutor")
-                                  ThreadPoolTaskExecutor chatStreamExecutor) {
+                                  ThreadPoolTaskExecutor chatStreamExecutor,
+                                  AbuseGuardService abuseGuardService) {
         this.conversationService = conversationService;
         this.chatService = chatService;
         this.chatStreamExecutor = chatStreamExecutor;
+        this.abuseGuardService = abuseGuardService;
     }
 
     @Operation(summary = "新建会话")
@@ -157,6 +160,14 @@ public class ConversationController {
         //    「会话不存在」这类错误要能正常返回 404 / 409 而不是 200 + error 事件。
         chatService.checkStreamable(id);
 
+        // ★ 每用户并发上限：单个账号最多同时占用 N 条流，防止一个人把线程池占满，
+        //   让其他用户的对话全部排队/被拒。槽位用 Redis INCR + TTL，进程崩溃也会自动过期。
+        Long userId = SecurityUtils.getUserId();
+        if (!abuseGuardService.tryAcquireStreamSlot(userId)) {
+            throw new BizException(ErrorCode.TOO_MANY_REQUESTS,
+                    "当前账号同时进行的对话数已达上限，请稍后再试");
+        }
+
         // ② 关掉中间层的缓冲。⚠️ 不设 X-Accel-Buffering 的话 nginx 会攒够一批才发，
         //    本地直连完全看不出，一上 nginx 流式就白做了（Python 侧也设了同样的头）。
         response.setHeader(HttpHeaders.CACHE_CONTROL, "no-cache");
@@ -166,15 +177,9 @@ public class ConversationController {
         emitter.onTimeout(() -> log.warn("SSE 连接超时 conversationId={}", id));
         emitter.onError(e -> log.debug("SSE 连接异常 conversationId={}：{}", id, e.toString()));
 
-        // ③ ⚠️ 安全上下文是 ThreadLocal 的，异步线程里取不到 ——
-        //    必须先在这里捕获、再带进异步任务，否则 service 里
-        //    SecurityUtils.getUserId() 会当成「未登录」直接抛异常。
-        //    （这是个很容易踩的坑：同步版跑得好好的，换成异步就 401 了。）
-        SecurityContext context = SecurityContextHolder.getContext();
-
-        // ⚠️ traceId 同理 —— 它存在 MDC 里，也是线程本地的。
-        //    不捕获的话，error 事件里的 traceId 会是 null，日志行上也没有链路 id。
-        String traceId = TraceIdHolder.get();
+        // ③ SecurityContext / TraceId 由 chatStreamExecutor 的 TaskDecorator
+        //    在提交时捕获、执行时恢复、结束后清理。入口这里不再手动 set/clear，
+        //    避免每个异步入口各写一遍、漏一处就串用户或丢链路。
 
         // ④ 客户端断开后不再尝试推送（每段都试一次会刷一屏日志），
         //    但【继续读流】—— 回答还是要落库的：
@@ -183,8 +188,6 @@ public class ConversationController {
 
         try {
             chatStreamExecutor.execute(() -> {
-                SecurityContextHolder.setContext(context);
-                TraceIdHolder.set(traceId);
                 try {
                     chatService.chatStream(id, dto, new ChatService.ChatStreamHandler() {
 
@@ -249,15 +252,17 @@ public class ConversationController {
                             TraceIdHolder.get()), clientGone);
 
                 } finally {
+                    abuseGuardService.releaseStreamSlot(userId);
                     completeQuietly(emitter);
-                    SecurityContextHolder.clearContext();
                 }
             });
         } catch (TaskRejectedException e) {
             // 流式线程池满了（AbortPolicy）。此时响应头还没发出去，
             // 但方法签名已经返回 SseEmitter，Spring 会按 200 + text/event-stream 开流，
             // 所以只能立刻推一个 error 事件再关流 —— 否则前端会一直转圈等首字节。
+            // 任务没有交给异步线程，槽位要在这里释放，不能等 finally（异步 finally 不会执行）。
             log.warn("流式线程池已满，拒绝本次对话 conversationId={}", id);
+            abuseGuardService.releaseStreamSlot(userId);
             send(emitter, "error", ChatStreamEvents.Error.of(
                     ErrorCode.TOO_MANY_REQUESTS.getCode(),
                     "当前对话人数较多，请稍后再试", TraceIdHolder.get()), clientGone);

@@ -1,5 +1,6 @@
 package com.zest.mindforgeai.config;
 
+import com.zest.mindforgeai.common.context.ContextPropagatingTaskDecorator;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.scheduling.annotation.EnableAsync;
@@ -24,6 +25,8 @@ public class AsyncTaskConfig {
         executor.setMaxPoolSize(16);
         executor.setQueueCapacity(200);
         executor.setThreadNamePrefix("ai-task-");
+        // 统一传递 SecurityContext / TraceId，异步执行器不再依赖每个调用点手写 set/clear
+        executor.setTaskDecorator(new ContextPropagatingTaskDecorator());
         executor.setWaitForTasksToCompleteOnShutdown(true);
         executor.setAwaitTerminationSeconds(60);
         // ★ 刻意不用 CallerRunsPolicy：池满时它会把 AI 调用拉回【请求线程】同步执行，

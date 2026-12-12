@@ -5,7 +5,6 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.zest.mindforgeai.common.constant.AsyncTaskStatus;
 import com.zest.mindforgeai.common.constant.AsyncTaskType;
-import com.zest.mindforgeai.common.context.TraceIdHolder;
 import com.zest.mindforgeai.common.exception.BizException;
 import com.zest.mindforgeai.common.exception.ParamInvalidException;
 import com.zest.mindforgeai.mapper.SysAsyncTaskMapper;
@@ -13,17 +12,15 @@ import com.zest.mindforgeai.pojo.dto.ResumeMatchDTO;
 import com.zest.mindforgeai.pojo.dto.ResumeOptimizeDTO;
 import com.zest.mindforgeai.pojo.entity.SysAsyncTask;
 import com.zest.mindforgeai.pojo.vo.AsyncTaskEventVO;
-import com.zest.mindforgeai.service.support.AsyncTaskBroadcaster;
 import com.zest.mindforgeai.service.AsyncTaskExecutionService;
 import com.zest.mindforgeai.service.InterviewService;
+import com.zest.mindforgeai.service.support.AsyncTaskBroadcaster;
 import com.zest.mindforgeai.service.ResumeJobAnalysisService;
 import com.zest.mindforgeai.service.ResumeService;
 import com.zest.mindforgeai.service.UserAiTaskService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.scheduling.annotation.Async;
-import org.springframework.security.core.context.SecurityContext;
-import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
@@ -76,11 +73,7 @@ public class AsyncTaskExecutionServiceImpl implements AsyncTaskExecutionService 
                         String username,
                         String taskType,
                         String bizId,
-                        Map<String, Object> params,
-                        SecurityContext securityContext,
-                        String traceId) {
-        SecurityContextHolder.setContext(securityContext);
-        TraceIdHolder.set(traceId);
+                        Map<String, Object> params) {
         log.info("[method=execute] 异步任务开始执行 taskId={} userId={} taskType={} bizId={}",
                 taskId, userId, taskType, bizId);
 
@@ -112,8 +105,6 @@ public class AsyncTaskExecutionServiceImpl implements AsyncTaskExecutionService 
             handleFailure(taskId, "系统内部异常，请稍后重试", e);
         } finally {
             broadcaster.complete(taskId);
-            SecurityContextHolder.clearContext();
-            TraceIdHolder.clear();
         }
     }
 

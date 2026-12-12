@@ -1,7 +1,5 @@
 package com.zest.mindforgeai.service;
 
-import org.springframework.security.core.context.SecurityContext;
-
 import java.util.Map;
 
 /**
@@ -21,15 +19,11 @@ public interface AsyncTaskExecutionService {
      * @param taskType        任务类型
      * @param bizId           主业务 ID
      * @param params          任务扩展入参
-     * @param securityContext 主线程安全上下文（ThreadLocal）
-     * @param traceId         主线程链路追踪 ID
      */
     void execute(String taskId,
                  Long userId,
                  String username,
                  String taskType,
                  String bizId,
-                 Map<String, Object> params,
-                 SecurityContext securityContext,
-                 String traceId);
+                 Map<String, Object> params);
 }

@@ -1,5 +1,6 @@
 package com.zest.mindforgeai.config;
 
+import com.zest.mindforgeai.common.context.ContextPropagatingTaskDecorator;
 import com.zest.mindforgeai.common.properties.ChatStreamProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -53,6 +54,8 @@ public class ChatStreamConfig {
         executor.setMaxPoolSize(properties.getMaxPoolSize());
         executor.setQueueCapacity(properties.getQueueCapacity());
         executor.setThreadNamePrefix("chat-stream-");
+        // 统一传递 SecurityContext / TraceId；SSE 入口不再手动 set/clear
+        executor.setTaskDecorator(new ContextPropagatingTaskDecorator());
         // 满了直接抛，不阻塞调用方 —— 见类注释
         executor.setRejectedExecutionHandler(new ThreadPoolExecutor.AbortPolicy());
         // 优雅停机：等正在生成的回答写完，别把用户看了一半的流硬掐断
