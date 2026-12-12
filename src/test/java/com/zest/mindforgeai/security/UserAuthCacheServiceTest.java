@@ -2,9 +2,8 @@ package com.zest.mindforgeai.security;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.zest.mindforgeai.pojo.entity.User;
-import com.zest.mindforgeai.service.UserAuthCacheService;
-import com.zest.mindforgeai.service.impl.UserAuthCacheServiceImpl;
 import com.zest.mindforgeai.service.UserService;
+import com.zest.mindforgeai.service.impl.UserAuthCacheServiceImpl;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -90,7 +89,7 @@ class UserAuthCacheServiceTest {
     void cacheHitReturnsDirectlyWithoutDatabaseQuery() throws Exception {
         long userId = 1002L;
         UserAuthCacheServiceImpl.CachedUserAuth cached = new UserAuthCacheServiceImpl.CachedUserAuth(
-                userId, "cacheduser", "cached_hash", true, List.of("ROLE_ADMIN", "admin:user:list")
+                userId, "cacheduser", true, List.of("ROLE_ADMIN", "admin:user:list")
         );
         String json = objectMapper.writeValueAsString(cached);
 

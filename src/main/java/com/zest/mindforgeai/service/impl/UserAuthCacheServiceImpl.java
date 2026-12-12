@@ -1,6 +1,7 @@
 package com.zest.mindforgeai.service.impl;
 
 import com.fasterxml.jackson.annotation.JsonCreator;
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.zest.mindforgeai.security.LoginUser;
@@ -101,11 +102,18 @@ public class UserAuthCacheServiceImpl implements UserAuthCacheService {
         }
     }
 
+    /**
+     * 缓存的鉴权快照。
+     * <p>
+     * ⚠️ 刻意不缓存 password hash：JWT 请求只需要身份和权限，
+     * 密码 hash 只在登录校验时由数据库加载。少存一份敏感数据，Redis 被读到的损失更小。
+     * {@code ignoreUnknown} 兜住老缓存里已有的 password 字段。
+     */
     @Getter
+    @JsonIgnoreProperties(ignoreUnknown = true)
     public static class CachedUserAuth {
         private final Long userId;
         private final String username;
-        private final String password;
         private final boolean enabled;
         private final List<String> authorities;
 
@@ -113,12 +121,10 @@ public class UserAuthCacheServiceImpl implements UserAuthCacheService {
         public CachedUserAuth(
                 @JsonProperty("userId") Long userId,
                 @JsonProperty("username") String username,
-                @JsonProperty("password") String password,
                 @JsonProperty("enabled") boolean enabled,
                 @JsonProperty("authorities") List<String> authorities) {
             this.userId = userId;
             this.username = username;
-            this.password = password;
             this.enabled = enabled;
             this.authorities = authorities == null ? Collections.emptyList() : authorities;
         }
@@ -130,7 +136,6 @@ public class UserAuthCacheServiceImpl implements UserAuthCacheService {
             return new CachedUserAuth(
                     loginUser.getUserId(),
                     loginUser.getUsername(),
-                    loginUser.getPassword(),
                     loginUser.isEnabled(),
                     authorityStrings
             );
@@ -140,7 +145,8 @@ public class UserAuthCacheServiceImpl implements UserAuthCacheService {
             List<SimpleGrantedAuthority> grantedAuthorities = authorities.stream()
                     .map(SimpleGrantedAuthority::new)
                     .toList();
-            return new LoginUser(userId, username, password, enabled, grantedAuthorities);
+            // 缓存路径不参与密码校验，password 传空串即可
+            return new LoginUser(userId, username, "", enabled, grantedAuthorities);
         }
     }
 }

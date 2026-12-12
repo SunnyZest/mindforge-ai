@@ -4,8 +4,10 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.zest.mindforgeai.common.constant.ErrorCode;
 import com.zest.mindforgeai.support.AbstractApiTest;
 import com.zest.mindforgeai.support.ApiResult;
+import com.zest.mindforgeai.security.util.JwtUtil;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
 
 import java.util.List;
 import java.util.Map;
@@ -27,6 +29,9 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 @DisplayName("登录设备管理")
 class AuthSessionApiTest extends AbstractApiTest {
+
+    @Autowired
+    private JwtUtil jwtUtil;
 
     private List<JsonNode> sessions(String token) {
         ApiResult result = get("/app/auth/sessions", token).assertSuccess().assertCamelCase();
@@ -245,6 +250,62 @@ class AuthSessionApiTest extends AbstractApiTest {
         // 管理端两条都还在
         assertThat(get("/admin/auth/sessions", adminToken).assertSuccess().data()).hasSize(2);
         get("/admin/auth/me", adminToken2).assertSuccess();
+    }
+
+    @Test
+    @DisplayName("不能通过下线接口踢当前会话，应提示走退出登录")
+    void cannotRevokeCurrentSession() {
+        String token = loginRaw("/app/auth/login", USER_NAME, TEST_PASSWORD)
+                .assertSuccess().str("accessToken");
+        String currentSessionId = sessionIdOf(sessions(token).get(0));
+
+        delete("/app/auth/sessions/" + currentSessionId, token)
+                .assertHttpStatus(400)
+                .assertCode(ErrorCode.PARAM_INVALID.getCode());
+
+        // 当前会话必须还活着
+        get("/app/auth/me", token).assertSuccess();
+    }
+
+    @Test
+    @DisplayName("旧 token 没有 sid 时，退出其他设备返回 400 且不误踢任何会话")
+    void revokeOthersWithoutSidFailsSafe() {
+        String tokenA = loginRaw("/app/auth/login", USER_NAME, TEST_PASSWORD)
+                .assertSuccess().str("accessToken");
+        loginRaw("/app/auth/login", USER_NAME, TEST_PASSWORD).assertSuccess();
+
+        assertThat(sessions(tokenA)).hasSize(2);
+
+        // 模拟加 sid claim 之前签发的旧 token：sub=userId，但没有 sid。
+        String legacyToken = jwtUtil.generateAccessToken(
+                userId(USER_NAME), USER_NAME, List.of(), null);
+
+        post("/app/auth/sessions/revoke-others", legacyToken, null)
+                .assertHttpStatus(400)
+                .assertCode(ErrorCode.PARAM_INVALID.getCode());
+
+        // 关键：不能把两条会话都当成「其他设备」踢掉。
+        assertThat(sessions(tokenA)).hasSize(2);
+    }
+
+    @Test
+    @DisplayName("用户端不能踢管理端会话：即使 sessionId 属于同一个用户")
+    void appCannotRevokeAdminSession() {
+        // 同一个账号同时拥有 APP 和 ADMIN 会话，才能暴露「少 endType 条件」的问题。
+        String appToken = loginRaw("/app/auth/login", ADMIN_NAME, TEST_PASSWORD)
+                .assertSuccess().str("accessToken");
+        String adminToken = loginRaw("/admin/auth/login", ADMIN_NAME, TEST_PASSWORD)
+                .assertSuccess().str("accessToken");
+
+        String adminSessionId = get("/admin/auth/sessions", adminToken)
+                .assertSuccess()
+                .data().get(0).get("sessionId").asText();
+
+        delete("/app/auth/sessions/" + adminSessionId, appToken)
+                .assertCode(ErrorCode.RESOURCE_NOT_FOUND.getCode());
+
+        // 管理端会话必须还活着
+        get("/admin/auth/me", adminToken).assertSuccess();
     }
 
     // ---------- 鉴权 ----------

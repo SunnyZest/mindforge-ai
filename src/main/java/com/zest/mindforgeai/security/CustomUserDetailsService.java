@@ -82,16 +82,19 @@ public class CustomUserDetailsService implements UserDetailsService {
         if (userId == null) {
             throw new UsernameNotFoundException("用户不存在: null");
         }
+        // 从redis中获取用户
         LoginUser cached = userAuthCacheService.get(userId);
         if (cached != null) {
             return cached;
         }
 
+        // redis中没有，从数据库查用户
         User user = userService.getById(userId);
         if (user == null) {
             throw new UsernameNotFoundException("用户不存在: " + userId);
         }
         LoginUser loginUser = toLoginUser(user);
+        // 写入缓存
         userAuthCacheService.put(userId, loginUser);
         return loginUser;
     }

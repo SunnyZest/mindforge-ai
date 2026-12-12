@@ -1,6 +1,7 @@
 package com.zest.mindforgeai.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.toolkit.IdWorker;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
@@ -191,14 +192,20 @@ public class RefreshTokenServiceImpl extends ServiceImpl<RefreshTokenMapper, Sys
 
     @Override
     @Transactional(rollbackFor = Exception.class)
-    public boolean revokeSession(Long userId, Long sessionId) {
+    public boolean revokeSession(Long userId, String endType, Long sessionId, Long currentSessionId) {
         if (sessionId == null) {
             return false;
         }
-        // ⚠️ userId 条件是防水平越权的关键：少了它，任何人拿到别人的
-        //    sessionId 就能把对方踢下线
+        // 踢自己等于登出；语义上应该走 logout 接口，而不是「下线设备」。
+        if (currentSessionId != null && currentSessionId.equals(sessionId)) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "当前会话请使用退出登录");
+        }
+        // ⚠️ userId + endType 两个条件缺一不可：
+        //    · 少 userId → 水平越权；
+        //    · 少 endType → 用户端能踢掉自己的管理端会话，两个权限空间串线。
         int affected = baseMapper.update(null, new LambdaUpdateWrapper<SysRefreshToken>()
                 .eq(SysRefreshToken::getUserId, userId)
+                .eq(endType != null, SysRefreshToken::getEndType, endType)
                 .eq(SysRefreshToken::getSessionId, sessionId)
                 .isNull(SysRefreshToken::getRevokedAt)
                 .set(SysRefreshToken::getRevokedAt, LocalDateTime.now())
@@ -209,20 +216,52 @@ public class RefreshTokenServiceImpl extends ServiceImpl<RefreshTokenMapper, Sys
     @Override
     @Transactional(rollbackFor = Exception.class)
     public int revokeOthers(Long userId, String endType, Long keepSessionId) {
+        // ★ 无法识别当前会话时拒绝执行，而不是「踢掉该端全部」。
+        //   旧 token 没有 sid claim、或内部/异步调用拿不到 request 时会走到这里；
+        //   如果默认踢全部，用户点一次「退出其他设备」会把自己也登出。
+        if (keepSessionId == null) {
+            log.warn("[method=revokeOthers] 无法识别当前会话，拒绝执行 userId={} endType={}",
+                    userId, endType);
+            throw new BizException(ErrorCode.PARAM_INVALID,
+                    "无法识别当前会话，请重新登录后再操作");
+        }
+
+        // 当前会话的 refresh token 可能已经失效（被踢/过期），但 access token 还没过期。
+        // 这时如果继续执行，keep 条件不会排除任何行，等于把该端全部踢掉。
+        Long keepAlive = baseMapper.selectCount(new LambdaQueryWrapper<SysRefreshToken>()
+                .eq(SysRefreshToken::getUserId, userId)
+                .eq(endType != null, SysRefreshToken::getEndType, endType)
+                .eq(SysRefreshToken::getSessionId, keepSessionId)
+                .isNull(SysRefreshToken::getRevokedAt)
+                .gt(SysRefreshToken::getExpiresAt, LocalDateTime.now()));
+        if (keepAlive == null || keepAlive == 0) {
+            log.warn("[method=revokeOthers] 当前会话已失效，拒绝执行 userId={} endType={} sessionId={}",
+                    userId, endType, keepSessionId);
+            throw new BizException(ErrorCode.PARAM_INVALID,
+                    "当前会话已失效，请重新登录后再操作");
+        }
+
+        // ★ 返回「会话数」而不是「更新行数」：一个 sessionId 在轮转过程中
+        //   可能留下多条记录，直接返回 update 的行数会把 1 台设备说成 2 台。
+        List<Object> sessionIds = baseMapper.selectObjs(new QueryWrapper<SysRefreshToken>()
+                .select("DISTINCT session_id")
+                .eq("user_id", userId)
+                .eq(endType != null, "end_type", endType)
+                .isNull("revoked_at")
+                .isNotNull("session_id")
+                .ne("session_id", keepSessionId));
+        int distinctSessions = sessionIds == null ? 0 : sessionIds.size();
+
         LambdaUpdateWrapper<SysRefreshToken> wrapper = new LambdaUpdateWrapper<SysRefreshToken>()
                 .eq(SysRefreshToken::getUserId, userId)
                 .eq(endType != null, SysRefreshToken::getEndType, endType)
                 .isNull(SysRefreshToken::getRevokedAt)
                 .set(SysRefreshToken::getRevokedAt, LocalDateTime.now())
                 .set(SysRefreshToken::getRevokedReason,
-                        SessionConstants.RevokeReason.REVOKE_OTHERS);
-
-        if (keepSessionId != null) {
-            // ⚠️ 不能无条件写 .ne(sessionId, keep)：SQL 里 session_id <> NULL 恒为
-            //    UNKNOWN，一条都更新不到。为空时走另一分支（等于踢该端全部）。
-            wrapper.ne(SysRefreshToken::getSessionId, keepSessionId);
-        }
-        return baseMapper.update(null, wrapper);
+                        SessionConstants.RevokeReason.REVOKE_OTHERS)
+                .ne(SysRefreshToken::getSessionId, keepSessionId);
+        baseMapper.update(null, wrapper);
+        return distinctSessions;
     }
 
     @Override

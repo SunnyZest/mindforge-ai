@@ -18,6 +18,7 @@ import com.zest.mindforgeai.pojo.vo.SessionVO;
 import com.zest.mindforgeai.pojo.vo.TokenVO;
 import com.zest.mindforgeai.pojo.vo.UserInfoVO;
 import com.zest.mindforgeai.security.LoginUser;
+import com.zest.mindforgeai.service.AbuseGuardService;
 import com.zest.mindforgeai.service.AuditService;
 import com.zest.mindforgeai.service.LoginAttemptService;
 import com.zest.mindforgeai.service.RefreshTokenService;
@@ -75,6 +76,7 @@ public class UserAuthController {
     private final UserProfileService userProfileService;
     private final SecondaryConfirmService secondaryConfirmService;
     private final VerificationCodeService verificationCodeService;
+    private final AbuseGuardService abuseGuardService;
 
     public UserAuthController(AuthenticationManager authenticationManager,
                               JwtUtil jwtUtil,
@@ -85,7 +87,8 @@ public class UserAuthController {
                               ClientIpResolver ipResolver,
                               UserProfileService userProfileService,
                               SecondaryConfirmService secondaryConfirmService,
-                              VerificationCodeService verificationCodeService) {
+                              VerificationCodeService verificationCodeService,
+                              AbuseGuardService abuseGuardService) {
         this.authenticationManager = authenticationManager;
         this.jwtUtil = jwtUtil;
         this.userService = userService;
@@ -96,6 +99,7 @@ public class UserAuthController {
         this.userProfileService = userProfileService;
         this.secondaryConfirmService = secondaryConfirmService;
         this.verificationCodeService = verificationCodeService;
+        this.abuseGuardService = abuseGuardService;
     }
 
     @Operation(summary = "发送邮箱/短信验证码",
@@ -103,7 +107,11 @@ public class UserAuthController {
                     + "scene 决定邮件文案（REGISTER / RESET_PASSWORD）")
     @SecurityRequirements   // 公开接口：未登录的用户才需要发码
     @PostMapping("/verification-code")
-    public Result<Void> sendVerificationCode(@Valid @RequestBody SendVerificationCodeDTO dto) {
+    public Result<Void> sendVerificationCode(@Valid @RequestBody SendVerificationCodeDTO dto,
+                                             HttpServletRequest request) {
+        // 单目标已有 60 秒冷却 + 每日上限，但攻击者可以不断换目标邮箱。
+        // 这里再加一层「同一 IP 每日发码上限」，挡住邮件通道被当免费网关刷。
+        abuseGuardService.checkVerificationIp(ipResolver.resolve(request));
         verificationCodeService.send(dto.getChannel(), dto.getTarget(), dto.getScene());
         // 刻意不回任何信息（不返回「该邮箱是否已注册」）—— 那等于送一个探测接口
         return Result.success();
@@ -121,7 +129,13 @@ public class UserAuthController {
     @Operation(summary = "用户注册")
     @SecurityRequirements   // 公开接口：注册无需认证，摘掉文档上的锁标记
     @PostMapping("/register")
-    public Result<UserInfoVO> register(@Valid @RequestBody RegisterDTO dto) {
+    public Result<UserInfoVO> register(@Valid @RequestBody RegisterDTO dto,
+                                       HttpServletRequest request) {
+        // 批量注册是「单账号配额」被放大的根因：每个新账号都会重置一份配额。
+        // 邮箱验证码 + IP 日限 + 可选域名黑名单，先把注册成本抬上去。
+        abuseGuardService.checkRegistrationIp(ipResolver.resolve(request));
+        abuseGuardService.assertEmailDomainAllowed(dto.getEmail());
+
         User user = userService.register(
                 dto.getUsername(), dto.getEmail(), dto.getCode(), dto.getPassword());
         List<String> roles = userService.listRoleCodes(user.getId());
@@ -327,7 +341,9 @@ public class UserAuthController {
             description = "只作用于用户端；会话不存在或不属于自己返回 40402")
     @DeleteMapping("/sessions/{sessionId}")
     public Result<Void> revokeSession(@PathVariable Long sessionId) {
-        boolean revoked = refreshTokenService.revokeSession(SecurityUtils.getUserId(), sessionId);
+        boolean revoked = refreshTokenService.revokeSession(
+                SecurityUtils.getUserId(), SessionConstants.END_APP,
+                sessionId, SecurityUtils.getCurrentSessionId());
         if (!revoked) {
             // 刻意用「不存在」而不是「无权」：403 等于告诉对方「这个会话 id 是存在的」，
             // 和项目里其它越权场景的处理保持一致（文档 §4.9）

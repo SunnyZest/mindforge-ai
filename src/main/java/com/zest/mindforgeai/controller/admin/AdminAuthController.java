@@ -290,7 +290,9 @@ public class AdminAuthController {
             description = "只作用于管理端；会话不存在或不属于自己返回 40402")
     @DeleteMapping("/sessions/{sessionId}")
     public Result<Void> revokeSession(@PathVariable Long sessionId) {
-        boolean revoked = refreshTokenService.revokeSession(SecurityUtils.getUserId(), sessionId);
+        boolean revoked = refreshTokenService.revokeSession(
+                SecurityUtils.getUserId(), SessionConstants.END_ADMIN,
+                sessionId, SecurityUtils.getCurrentSessionId());
         if (!revoked) {
             throw new BizException(ErrorCode.RESOURCE_NOT_FOUND, "会话不存在或已失效");
         }

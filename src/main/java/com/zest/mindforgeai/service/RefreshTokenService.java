@@ -1,6 +1,7 @@
 package com.zest.mindforgeai.service;
 
 import com.baomidou.mybatisplus.extension.service.IService;
+import com.zest.mindforgeai.common.exception.BizException;
 import com.zest.mindforgeai.pojo.entity.SysRefreshToken;
 import com.zest.mindforgeai.pojo.vo.SessionVO;
 
@@ -66,21 +67,31 @@ public interface RefreshTokenService extends IService<SysRefreshToken> {
     /**
      * 踢掉一个指定会话。
      * <p>
-     * ⚠️ 必须带 userId 条件：只按 sessionId 更新的话，任何人拿到别人的
-     * sessionId 就能踢掉对方 —— 典型的水平越权。
+     * ⚠️ 必须同时带 userId 和 endType 条件：
+     * <ul>
+     *   <li>少了 userId，任何人拿到别人的 sessionId 就能踢对方 —— 水平越权；</li>
+     *   <li>少了 endType，用户端可以踢掉自己的管理端会话 —— 两个权限空间被串在一起。</li>
+     * </ul>
      *
-     * @return 是否真的踢掉了（false = 会话不存在 / 已失效 / 不是这个人的）
+     * @param endType          END_APP / END_ADMIN；null 表示不限（仅后台任务用，控制器不要传 null）
+     * @param currentSessionId 当前请求所在会话；与 sessionId 相同时拒绝，提示走登出
+     * @return 是否真的踢掉了（false = 会话不存在 / 已失效 / 不是这个人的 / 不是这个端的）
+     * @throws BizException 试图踢当前会话时抛 40001
      */
-    boolean revokeSession(Long userId, Long sessionId);
+    boolean revokeSession(Long userId, String endType, Long sessionId, Long currentSessionId);
 
     /**
      * 踢掉「除当前会话外的全部会话」，只作用于同一端。
      * <p>
      * 为什么不跨端：用户端和管理端是两个权限空间，在用户端点「退出其他设备」
      * 把管理端也踢了，用户会莫名其妙。要全踢就走登出。
+     * <p>
+     * ⚠️ keepSessionId 不允许为 null：无法识别当前会话时，最安全的做法是拒绝执行，
+     * 而不是「踢掉该端全部」—— 后者会把当前设备也踢下线。
      *
-     * @param keepSessionId 要保留的会话；为 null 时等于踢掉该端全部
+     * @param keepSessionId 要保留的会话；不可为 null
      * @return 实际踢掉的会话数
+     * @throws BizException 无法识别当前会话时抛 40001
      */
     int revokeOthers(Long userId, String endType, Long keepSessionId);
 
