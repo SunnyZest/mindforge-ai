@@ -18,8 +18,9 @@ import java.util.List;
  * @author crx
  * @since 2026-10-03
  */
+// final：构造函数会因密钥配置非法抛异常，禁止子类化以消除 finalizer 攻击面（SpotBugs CT_CONSTRUCTOR_THROW）
 @Component
-public class JwtUtil {
+public final class JwtUtil {
 
     private final SecretKey key;
     private final long accessExpireMs;

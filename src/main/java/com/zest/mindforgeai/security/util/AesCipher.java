@@ -36,9 +36,10 @@ import java.util.Base64;
  * @author crx
  * @since 2026-10-08
  */
+// final：构造函数会因配置非法抛异常，禁止子类化以消除 finalizer 攻击面（SpotBugs CT_CONSTRUCTOR_THROW）
 @Slf4j
 @Component
-public class AesCipher {
+public final class AesCipher {
 
     private static final String TRANSFORMATION = "AES/GCM/NoPadding";
 
