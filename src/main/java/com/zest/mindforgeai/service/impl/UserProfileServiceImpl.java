@@ -23,6 +23,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.io.IOException;
 import java.time.LocalDateTime;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -131,7 +132,22 @@ public class UserProfileServiceImpl extends ServiceImpl<UserMapper, User>
         Long userId = SecurityUtils.getUserId();
         // 先把旧头像记下来：下面这次 UPDATE 之后，库里的值就变成新的了
         User before = requireCurrentUser();
-        SysFile stored = fileService.upload(file, FileService.BIZ_AVATAR);
+
+        // 扩展名是客户端说了算的，必须再校验真实内容：
+        // 头像是公开读接口，不能让 .png 后缀夹带任意文件变成公开文件分享通道。
+        byte[] content;
+        try {
+            content = file.getBytes();
+        } catch (IOException e) {
+            throw new BizException(ErrorCode.PARAM_INVALID, "读取头像文件失败");
+        }
+        String detectedType = detectImageContentType(content);
+        if (detectedType == null) {
+            throw new BizException(ErrorCode.FILE_TYPE_UNSUPPORTED,
+                    "头像内容不是有效图片（只接受 PNG / JPEG / GIF / WEBP）");
+        }
+        SysFile stored = fileService.uploadBytes(
+                content, file.getOriginalFilename(), detectedType, FileService.BIZ_AVATAR);
 
         // ★ 存的是【后端路径】而不是 OSS 预签名 URL ——
         //   预签名会过期，存进库里过几天头像就全裂了；这里每次请求现签一个。
@@ -218,6 +234,29 @@ public class UserProfileServiceImpl extends ServiceImpl<UserMapper, User>
      * 目标 id 一律来自 SecurityContext —— 所有「操作自己」的方法都走这里，
      * 从根上避免「入参传个 id 就改到别人」。
      */
+    /** 只认真实图片头；不引入 ImageIO，避免大图解码的 CPU/内存开销。 */
+    private static String detectImageContentType(byte[] b) {
+        if (b.length >= 8
+                && (b[0] & 0xFF) == 0x89 && b[1] == 'P' && b[2] == 'N' && b[3] == 'G'
+                && (b[4] & 0xFF) == 0x0D && (b[5] & 0xFF) == 0x0A
+                && (b[6] & 0xFF) == 0x1A && (b[7] & 0xFF) == 0x0A) {
+            return "image/png";
+        }
+        if (b.length >= 3
+                && (b[0] & 0xFF) == 0xFF && (b[1] & 0xFF) == 0xD8 && (b[2] & 0xFF) == 0xFF) {
+            return "image/jpeg";
+        }
+        if (b.length >= 4 && b[0] == 'G' && b[1] == 'I' && b[2] == 'F' && b[3] == '8') {
+            return "image/gif";
+        }
+        if (b.length >= 12
+                && b[0] == 'R' && b[1] == 'I' && b[2] == 'F' && b[3] == 'F'
+                && b[8] == 'W' && b[9] == 'E' && b[10] == 'B' && b[11] == 'P') {
+            return "image/webp";
+        }
+        return null;
+    }
+
     private User requireCurrentUser() {
         Long userId = SecurityUtils.getUserId();
         User user = getById(userId);

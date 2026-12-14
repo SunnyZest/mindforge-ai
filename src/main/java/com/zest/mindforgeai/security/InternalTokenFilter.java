@@ -15,6 +15,8 @@ import org.springframework.util.StringUtils;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 
 /**
  * {@code /internal/**} 的认证过滤器。
@@ -79,7 +81,10 @@ public class InternalTokenFilter extends OncePerRequestFilter {
         }
 
         String actual = request.getHeader(HEADER);
-        if (!expected.equals(actual)) {
+        // 常量时间比较，避免 equals 的短路行为在理论上泄露前缀匹配长度
+        if (actual == null || !MessageDigest.isEqual(
+                expected.getBytes(StandardCharsets.UTF_8),
+                actual.getBytes(StandardCharsets.UTF_8))) {
             log.warn("内部接口令牌校验失败：{} {} from={}",
                     request.getMethod(), request.getRequestURI(), request.getRemoteAddr());
             reject(response, "服务令牌无效");

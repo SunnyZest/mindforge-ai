@@ -100,6 +100,14 @@ public class AbuseGuardServiceImpl implements AbuseGuardService {
     /** guard Redis 完全不可用时的单机兜底（多实例部署时只保护本实例） */
     private final ConcurrentHashMap<Long, AtomicInteger> localStreamSlots = new ConcurrentHashMap<>();
 
+    /**
+     * 两个 Redis 都不可用时的本机分钟窗口兜底。
+     * <p>
+     * 只保护「突发爆破」这一层：Redis 故障期间仍按 userId + scene 限制每分钟调用量，
+     * 避免 fail-open 变成完全裸奔。多实例下每个实例各算一份，属于可用性优先的降级。
+     */
+    private final ConcurrentHashMap<String, LocalMinuteWindow> localMinuteWindows = new ConcurrentHashMap<>();
+
     public AbuseGuardServiceImpl(@Qualifier("guardStringRedisTemplate") StringRedisTemplate guardRedis,
                              StringRedisTemplate mainRedis,
                              AiGuardProperties properties,
@@ -393,9 +401,19 @@ public class AbuseGuardServiceImpl implements AbuseGuardService {
         if (allowed != null) {
             return allowed == 1L;
         }
-        // 两边都不可用：放行，避免把「组件故障」放大成「AI 全不可用」
-        log.error("[AbuseGuard] 限流 Redis 不可用，本次按放行处理 userId={} scene={}", userId, scene);
-        return true;
+        // 两边都不可用：退回本机分钟窗口，而不是完全放行。
+        // 这样 Redis 故障期间仍能挡住「高频爆破 API Key」，只是多实例各算一份。
+        long currentMinute = System.currentTimeMillis() / 60_000L;
+        boolean allowedLocally = localMinuteWindows.computeIfAbsent(
+                        userId + ":" + normalizeScene(scene),
+                        ignored -> new LocalMinuteWindow(currentMinute))
+                .tryAcquire(currentMinute, limit);
+        if (allowedLocally) {
+            log.warn("[AbuseGuard] 限流 Redis 不可用，使用本机兜底 userId={} scene={}", userId, scene);
+        } else {
+            log.error("[AbuseGuard] Redis 不可用且本机兜底限流拒绝 userId={} scene={}", userId, scene);
+        }
+        return allowedLocally;
     }
 
     private Long executeTokenBucket(StringRedisTemplate template, String key, int limit) {
@@ -518,6 +536,27 @@ public class AbuseGuardServiceImpl implements AbuseGuardService {
     private void localRelease(Long userId) {
         localStreamSlots.computeIfPresent(userId, (key, counter) ->
                 counter.decrementAndGet() <= 0 ? null : counter);
+    }
+
+    private static final class LocalMinuteWindow {
+        private long minute;
+        private int count;
+
+        private LocalMinuteWindow(long minute) {
+            this.minute = minute;
+        }
+
+        private synchronized boolean tryAcquire(long currentMinute, int limit) {
+            if (minute != currentMinute) {
+                minute = currentMinute;
+                count = 0;
+            }
+            if (count >= limit) {
+                return false;
+            }
+            count++;
+            return true;
+        }
     }
 
     private String normalizeScene(String scene) {

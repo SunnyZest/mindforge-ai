@@ -12,6 +12,7 @@ import java.io.IOException;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.util.Base64;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -33,7 +34,9 @@ class AvatarApiTest extends AbstractApiTest {
     @LocalServerPort
     private int port;
 
-    private static final byte[] FAKE_PNG = "fake-png-bytes".getBytes(StandardCharsets.UTF_8);
+    /** 1x1 透明 PNG，真实文件头；头像上传现在会校验 magic bytes，不能用随便的字节。 */
+    private static final byte[] FAKE_PNG = Base64.getDecoder().decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=");
 
     private ApiResult uploadAvatar(String token, String filename, byte[] content) {
         return upload("/app/user/avatar", token, "file", filename, content, "image/png");
@@ -66,6 +69,14 @@ class AvatarApiTest extends AbstractApiTest {
                 Long.valueOf(fileId));
         assertThat(row.get("biz_type")).as("★ 判断「这是不是头像」只能靠这一列").isEqualTo(FileService.BIZ_AVATAR);
         assertThat(row.get("user_id")).isEqualTo(userId(USER_NAME));
+    }
+
+    @Test
+    @DisplayName("伪装成 .png 的非图片内容会被拒绝（公开接口不能变成文件分享通道）")
+    void rejectsDisguisedNonImage() {
+        uploadAvatar(loginAsUser(), "fake.png",
+                "not-an-image".getBytes(StandardCharsets.UTF_8))
+                .assertCode(ErrorCode.FILE_TYPE_UNSUPPORTED.getCode());
     }
 
     @Test
