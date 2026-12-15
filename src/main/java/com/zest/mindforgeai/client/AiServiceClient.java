@@ -37,6 +37,7 @@ import java.util.function.Supplier;
 
 import static com.zest.mindforgeai.client.ai.AiServiceConstants.*;
 import static com.zest.mindforgeai.client.ai.dto.chat.ChatDtos.*;
+import static com.zest.mindforgeai.client.ai.dto.resume.ResumeDtos.*;
 
 /**
  * 调 Python AI 服务（Java → Python 方向）。
@@ -762,47 +763,6 @@ public class AiServiceClient {
     public record StatusData(Boolean llmConfigured, String configSource) {
     }
 
-    // ---------- 简历解析 ----------
-
-    public record ResumeParseRequest(String userId,
-                                     String resumeId,
-                                     String fileUrl,
-                                     String fileType,
-                                     String targetPosition) {
-    }
-
-    /**
-     * 简历解析结果。
-     * <p>
-     * {@code structured} 用 {@link JsonNode} 而不是 String：它就是一段嵌套 JSON，
-     * 原样存进 {@code resume.structured_json}（JSON 列）即可，
-     * 当 String 收反而要再拼一次转义。
-     * <p>
-     * {@code rawText} / {@code pageCount} 是文本提取的产物，Java 侧自己取不到，
-     * 所以必须由 Python 回传（见 {@link #parseResume} 的说明）。
-     */
-    @JsonIgnoreProperties(ignoreUnknown = true)
-    public record ResumeParseData(String rawText,
-                                  Integer pageCount,
-                                  String summary,
-                                  JsonNode structured,
-                                  List<Skill> skills,
-                                  Boolean truncated) {
-
-        /**
-         * 单项技能。
-         * <p>
-         * 名字就叫 {@code Skill} 而不是 {@code ResumeSkill} —— 后者是本项目
-         * {@code pojo.entity.ResumeSkill}（数据库实体）的名字，重名会让调用方
-         * 不得不用全限定名区分，读起来很别扭。
-         * <p>
-         * 字段名对齐 Python 侧 {@code resume._normalize_skills}。
-         */
-        @JsonIgnoreProperties(ignoreUnknown = true)
-        public record Skill(String name, String type, String proficiency, Double years) {
-        }
-    }
-
     // ---------- 职位 JD 解析 ----------
 
     public record JobParseRequest(String userId, String jobId, String text) {
@@ -820,78 +780,7 @@ public class AiServiceClient {
         }
     }
 
-    // ---------- 简历优化建议 ----------
-
-    /**
-     * 简历分析请求。
-     * <p>
-     * ⚠️ 传的是<b>文本</b>而不是 resumeId —— Python 不连数据库（数据访问全在 Java），
-     * 所以 {@code resume.raw_content} / {@code job.raw_content} 由调用方带过去。
-     */
-    public record ResumeAnalyzeRequest(String userId,
-                                       String resumeId,
-                                       String resumeText,
-                                       String jobText,
-                                       String target,
-                                       String knowledgeBaseId) {
-        public ResumeAnalyzeRequest(String userId,
-                                    String resumeId,
-                                    String resumeText,
-                                    String jobText,
-                                    String target) {
-            this(userId, resumeId, resumeText, jobText, target, null);
-        }
-    }
-
-    /**
-     * 简历分析结果。
-     * <p>
-     * 字段名对齐 Python 侧 {@code resume._normalize_analysis}。
-     */
-    @JsonIgnoreProperties(ignoreUnknown = true)
-    public record ResumeAnalyzeData(Double overallScore,
-                                    String summary,
-                                    List<String> highlights,
-                                    List<AnalyzeItem> items,
-                                    Boolean truncated) {
-
-        /**
-         * 单条建议。
-         * <p>
-         * ★ {@code needsFact} 是本项目最重要的一个布尔：
-         * <ul>
-         *   <li>{@code false} —— 只是表达问题，{@code rewritten} 是改写后的句子，事实没变</li>
-         *   <li>{@code true} —— 这里缺事实，{@code rewritten} 一定是 null，
-         *       由 {@code missingFact} 说清要用户补什么</li>
-         * </ul>
-         * Python 侧已经保证了这个不变量（needsFact 为真时强制清空 rewritten），
-         * Java 这边只需如实透传。
-         */
-        @JsonIgnoreProperties(ignoreUnknown = true)
-        public record AnalyzeItem(String target,
-                                  String original,
-                                  String issue,
-                                  String suggestion,
-                                  String rewritten,
-                                  Boolean needsFact,
-                                  String missingFact) {
-        }
-    }
-
     // ---------- 简历-JD 匹配 ----------
-
-    /**
-     * 匹配请求。
-     * <p>
-     * ⚠️ 传的是<b>两段文本</b>（简历原文 + JD 原文）—— 本服务不连数据库，
-     * Java 把已经存好的 {@code resume.raw_content} / {@code job.raw_content} 带过来。
-     */
-    public record ResumeMatchRequest(String userId,
-                                     String resumeId,
-                                     String jobId,
-                                     String resumeText,
-                                     String jobText) {
-    }
 
     /**
      * 薪酬估算入参。
@@ -928,40 +817,6 @@ public class AiServiceClient {
                                      String confidence,
                                      List<String> basis,
                                      List<String> factors) {
-    }
-
-    /**
-     * 匹配结果。
-     * <p>
-     * 字段名对齐 Python 侧 {@code match._normalize}。
-     */
-    @JsonIgnoreProperties(ignoreUnknown = true)
-    public record ResumeMatchData(Double overallScore,
-                                  String summary,
-                                  List<MatchItem> items,
-                                  List<String> matchedSkills,
-                                  List<String> missingSkills,
-                                  List<String> matchedExperience,
-                                  List<String> missingExperience,
-                                  List<String> suggestions,
-                                  Boolean truncated) {
-
-        /**
-         * 逐条要求的匹配结论。
-         * <p>
-         * ★ {@code verdict} 是五类之一，见 {@code ResumeMatchVO.MatchItemVO} 的说明。
-         * <p>
-         * ⚠️ Python 侧保证了一条不变量：<b>{@code verdict = MATCHED} 时
-         * {@code evidence} 一定非空</b>（没有依据就不许说「已匹配」，
-         * 会被降级成 UNCERTAIN）。Java 这边如实透传即可。
-         */
-        @JsonIgnoreProperties(ignoreUnknown = true)
-        public record MatchItem(String category,
-                                String requirement,
-                                String verdict,
-                                String evidence,
-                                String advice) {
-        }
     }
 
     // ---------- AI 面试 ----------

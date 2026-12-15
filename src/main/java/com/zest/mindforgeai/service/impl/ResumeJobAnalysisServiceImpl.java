@@ -1,12 +1,13 @@
 package com.zest.mindforgeai.service.impl;
 
+import com.zest.mindforgeai.client.ai.dto.resume.ResumeDtos;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.zest.mindforgeai.client.AiServiceClient;
-import com.zest.mindforgeai.client.AiServiceClient.ResumeMatchData;
-import com.zest.mindforgeai.client.AiServiceClient.ResumeMatchRequest;
+import com.zest.mindforgeai.client.ai.dto.resume.ResumeDtos.ResumeMatchData;
+import com.zest.mindforgeai.client.ai.dto.resume.ResumeDtos.ResumeMatchRequest;
 import com.zest.mindforgeai.common.constant.AuditConstants;
 import com.zest.mindforgeai.common.constant.AiQuotaScene;
 import com.zest.mindforgeai.common.constant.ErrorCode;

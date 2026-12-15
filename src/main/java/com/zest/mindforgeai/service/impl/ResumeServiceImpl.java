@@ -1,5 +1,6 @@
 package com.zest.mindforgeai.service.impl;
 
+import com.zest.mindforgeai.client.ai.dto.resume.ResumeDtos;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.toolkit.support.SFunction;
 
@@ -9,10 +10,10 @@ import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.zest.mindforgeai.client.AiServiceClient;
-import com.zest.mindforgeai.client.AiServiceClient.ResumeAnalyzeData;
-import com.zest.mindforgeai.client.AiServiceClient.ResumeAnalyzeRequest;
-import com.zest.mindforgeai.client.AiServiceClient.ResumeParseData;
-import com.zest.mindforgeai.client.AiServiceClient.ResumeParseRequest;
+import com.zest.mindforgeai.client.ai.dto.resume.ResumeDtos.ResumeAnalyzeData;
+import com.zest.mindforgeai.client.ai.dto.resume.ResumeDtos.ResumeAnalyzeRequest;
+import com.zest.mindforgeai.client.ai.dto.resume.ResumeDtos.ResumeParseData;
+import com.zest.mindforgeai.client.ai.dto.resume.ResumeDtos.ResumeParseRequest;
 import com.zest.mindforgeai.common.constant.AiQuotaScene;
 import com.zest.mindforgeai.common.constant.AuditConstants;
 import com.zest.mindforgeai.common.query.SortSupport;

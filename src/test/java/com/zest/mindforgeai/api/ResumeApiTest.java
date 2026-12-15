@@ -1,5 +1,6 @@
 package com.zest.mindforgeai.api;
 
+import com.zest.mindforgeai.client.ai.dto.resume.ResumeDtos;
 import com.zest.mindforgeai.client.AiServiceClient;
 import com.zest.mindforgeai.common.constant.ErrorCode;
 import com.zest.mindforgeai.common.exception.BizException;
@@ -146,14 +147,14 @@ class ResumeApiTest extends AbstractApiTest {
     @Test
     @DisplayName("解析成功：状态转 SUCCESS，正文 / 结构化结果 / 技能都落库")
     void parsePersistsEverything() throws Exception {
-        when(aiServiceClient.parseResume(any())).thenReturn(new AiServiceClient.ResumeParseData(
+        when(aiServiceClient.parseResume(any())).thenReturn(new ResumeDtos.ResumeParseData(
                 SAMPLE_RESUME,
                 1,
                 "5 年 Java 后端，主要做订单与交易系统。",
                 objectMapper.readTree("{\"name\":\"张伟\",\"skills\":[\"Java\"]}"),
                 List.of(
-                        new AiServiceClient.ResumeParseData.Skill("Java", "LANGUAGE", "ADVANCED", 5.0),
-                        new AiServiceClient.ResumeParseData.Skill("MySQL", "TOOL", "ADVANCED", 5.0)),
+                        new ResumeDtos.ResumeParseData.Skill("Java", "LANGUAGE", "ADVANCED", 5.0),
+                        new ResumeDtos.ResumeParseData.Skill("MySQL", "TOOL", "ADVANCED", 5.0)),
                 false));
 
         post("/app/resumes/" + resumeId + "/parse", token, null).assertSuccess();
@@ -193,7 +194,7 @@ class ResumeApiTest extends AbstractApiTest {
     @Test
     @DisplayName("★ 解析失败不清空上一次成功的结果（正文没变，旧结果依然是对的）")
     void parseFailureKeepsPreviousStructuredJson() throws Exception {
-        when(aiServiceClient.parseResume(any())).thenReturn(new AiServiceClient.ResumeParseData(
+        when(aiServiceClient.parseResume(any())).thenReturn(new ResumeDtos.ResumeParseData(
                 SAMPLE_RESUME, 1, "第一次成功", objectMapper.readTree("{\"name\":\"张伟\"}"),
                 List.of(), false));
         post("/app/resumes/" + resumeId + "/parse", token, null).assertSuccess();
@@ -215,17 +216,17 @@ class ResumeApiTest extends AbstractApiTest {
     @DisplayName("★ 优化：只返回建议、不落库（不能覆盖用户的原始简历）")
     void optimizeReturnsSuggestionsWithoutPersisting() throws Exception {
         // 优化要基于解析出来的正文，所以先解析一次
-        when(aiServiceClient.parseResume(any())).thenReturn(new AiServiceClient.ResumeParseData(
+        when(aiServiceClient.parseResume(any())).thenReturn(new ResumeDtos.ResumeParseData(
                 SAMPLE_RESUME, 1, "5 年 Java 后端", objectMapper.readTree("{}"), List.of(), false));
         post("/app/resumes/" + resumeId + "/parse", token, null).assertSuccess();
         String rawBefore = jdbc.queryForObject("SELECT raw_content FROM resume WHERE id = ?",
                 String.class, resumeId);
 
-        when(aiServiceClient.analyzeResume(any())).thenReturn(new AiServiceClient.ResumeAnalyzeData(
+        when(aiServiceClient.analyzeResume(any())).thenReturn(new ResumeDtos.ResumeAnalyzeData(
                 72.0,
                 "经历本身够用，但表述缺少量化的结果。",
                 List.of("订单系统经验扎实"),
-                List.of(new AiServiceClient.ResumeAnalyzeData.AnalyzeItem(
+                List.of(new ResumeDtos.ResumeAnalyzeData.AnalyzeItem(
                         "WORK_EXPERIENCE",
                         "负责订单中心开发",
                         "看不出规模和结果",
@@ -258,9 +259,9 @@ class ResumeApiTest extends AbstractApiTest {
     @Test
     @DisplayName("删除：逻辑删简历 + 物理清技能")
     void deleteRemovesResumeAndSkills() throws Exception {
-        when(aiServiceClient.parseResume(any())).thenReturn(new AiServiceClient.ResumeParseData(
+        when(aiServiceClient.parseResume(any())).thenReturn(new ResumeDtos.ResumeParseData(
                 SAMPLE_RESUME, 1, "摘要", objectMapper.readTree("{}"),
-                List.of(new AiServiceClient.ResumeParseData.Skill("Java", "LANGUAGE", "ADVANCED", 5.0)),
+                List.of(new ResumeDtos.ResumeParseData.Skill("Java", "LANGUAGE", "ADVANCED", 5.0)),
                 false));
         post("/app/resumes/" + resumeId + "/parse", token, null).assertSuccess();
 

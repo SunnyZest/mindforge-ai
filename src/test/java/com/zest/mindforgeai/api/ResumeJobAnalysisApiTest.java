@@ -1,5 +1,6 @@
 package com.zest.mindforgeai.api;
 
+import com.zest.mindforgeai.client.ai.dto.resume.ResumeDtos;
 import com.zest.mindforgeai.client.AiServiceClient;
 import com.zest.mindforgeai.common.constant.ErrorCode;
 import com.zest.mindforgeai.support.AbstractApiTest;
@@ -86,10 +87,10 @@ class ResumeJobAnalysisApiTest extends AbstractApiTest {
     @Test
     @DisplayName("★ 触发匹配：AI 的五类结论原样回显，不丢字段")
     void analyzeEchoesAiResult() {
-        List<AiServiceClient.ResumeMatchData.MatchItem> items = List.of(
-                new AiServiceClient.ResumeMatchData.MatchItem(
+        List<ResumeDtos.ResumeMatchData.MatchItem> items = List.of(
+                new ResumeDtos.ResumeMatchData.MatchItem(
                         "SKILL", "熟悉 Java", "MATCHED", "简历写明 5 年 Java 经验", "保持"),
-                new AiServiceClient.ResumeMatchData.MatchItem(
+                new ResumeDtos.ResumeMatchData.MatchItem(
                         "SKILL", "熟悉 Kafka", "REAL_GAP", null, "去补 Kafka 实战"));
         stubMatch(72.0, items);
 
@@ -233,10 +234,10 @@ class ResumeJobAnalysisApiTest extends AbstractApiTest {
                 "resumeId", String.valueOf(resumeId),
                 "jobId", String.valueOf(jobId))).assertSuccess();
 
-        ArgumentCaptor<AiServiceClient.ResumeMatchRequest> captor =
-                ArgumentCaptor.forClass(AiServiceClient.ResumeMatchRequest.class);
+        ArgumentCaptor<ResumeDtos.ResumeMatchRequest> captor =
+                ArgumentCaptor.forClass(ResumeDtos.ResumeMatchRequest.class);
         verify(aiServiceClient).matchResume(captor.capture());
-        AiServiceClient.ResumeMatchRequest sent = captor.getValue();
+        ResumeDtos.ResumeMatchRequest sent = captor.getValue();
 
         assertThat(sent.userId()).isEqualTo(String.valueOf(myUserId));
         assertThat(sent.resumeId()).isEqualTo(String.valueOf(resumeId));
@@ -258,8 +259,8 @@ class ResumeJobAnalysisApiTest extends AbstractApiTest {
     @Test
     @DisplayName("取上次结果：返回刚存的匹配，五类结论不丢")
     void getLatestReturnsStoredResult() {
-        List<AiServiceClient.ResumeMatchData.MatchItem> items = List.of(
-                new AiServiceClient.ResumeMatchData.MatchItem(
+        List<ResumeDtos.ResumeMatchData.MatchItem> items = List.of(
+                new ResumeDtos.ResumeMatchData.MatchItem(
                         "SKILL", "熟悉 Java", "MATCHED", "简历写明 5 年 Java", "保持"));
         stubMatch(65.0, items);
         post(PATH, token, Map.of(
@@ -321,8 +322,8 @@ class ResumeJobAnalysisApiTest extends AbstractApiTest {
                 Integer.class, myUserId, resumeId, jobId);
     }
 
-    private void stubMatch(double score, List<AiServiceClient.ResumeMatchData.MatchItem> items) {
-        when(aiServiceClient.matchResume(any())).thenReturn(new AiServiceClient.ResumeMatchData(
+    private void stubMatch(double score, List<ResumeDtos.ResumeMatchData.MatchItem> items) {
+        when(aiServiceClient.matchResume(any())).thenReturn(new ResumeDtos.ResumeMatchData(
                 score,
                 "整体：候选人与岗位匹配度中等，技能基本覆盖，缺分布式经验。",
                 items,
