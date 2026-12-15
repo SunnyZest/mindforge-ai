@@ -35,6 +35,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.function.Supplier;
 
+import static com.zest.mindforgeai.client.ai.AiServiceConstants.*;
+
 /**
  * 调 Python AI 服务（Java → Python 方向）。
  * <p>
@@ -51,59 +53,6 @@ import java.util.function.Supplier;
 @Slf4j
 @Component
 public class AiServiceClient {
-
-    private static final String HEADER_SERVICE_TOKEN = "X-Service-Token";
-
-    /**
-     * 链路 id 的请求头名。
-     *
-     * <p>带过去是为了让 Python 上报 AI 使用量时能把它带回来 ——
-     * 这样从一条 traceId 就能反查出这次调用消耗了多少 token
-     * （{@code ai_usage_record.request_id}，见 {@code POST /internal/ai-usage}）。
-     */
-    private static final String HEADER_TRACE_ID = "X-Trace-Id";
-
-    /**
-     * 触发用户 id 的请求头名。
-     *
-     * <p>带过去是为了让 Python 上报 AI 使用量时知道「是谁触发的」——
-     * Python 那边不需要为记账去改一堆 service 函数的签名（见 {@code ai_usage} 的说明）。
-     */
-    private static final String HEADER_USER_ID = "X-User-Id";
-    private static final String PATH_CHAT = "/internal/ai/v1/rag/chat";
-    private static final String PATH_CHAT_STREAM = "/internal/ai/v1/rag/chat/stream";
-    private static final String PATH_SEARCH = "/internal/ai/v1/rag/search";
-    private static final String PATH_RESUME_PARSE = "/internal/ai/v1/resumes/parse";
-    private static final String PATH_RESUME_ANALYZE = "/internal/ai/v1/resumes/analyze";
-    private static final String PATH_RESUME_MATCH = "/internal/ai/v1/resumes/match";
-    private static final String PATH_SALARY_ESTIMATE = "/internal/ai/v1/salary/estimate";
-    private static final String PATH_JOB_PARSE = "/internal/ai/v1/jobs/parse";
-    private static final String PATH_INTERVIEW_GENERATE = "/internal/ai/v1/interviews/generate";
-    private static final String PATH_INTERVIEW_ANALYZE = "/internal/ai/v1/interviews/analyze";
-    private static final String PATH_INTERVIEW_REPORT = "/internal/ai/v1/interviews/report";
-    private static final String PATH_URL_EXTRACT = "/internal/ai/v1/tools/url-extract";
-    private static final String PATH_INVITATION_EXTRACT = "/internal/ai/v1/calendar/extract-invitation";
-    private static final String PATH_STATUS = "/internal/ai/v1/status";
-    private static final String PATH_CONFIG_EFFECTIVE = "/internal/ai/v1/config/effective";
-    private static final String PATH_AGENT_MCP_DISCOVER = "/internal/ai/v1/agent/mcp/discover";
-    private static final String PATH_AGENT_TOOL_TEST = "/internal/ai/v1/agent/tools/test";
-    private static final String PATH_AGENT_CONFIG_REFRESH = "/internal/ai/v1/agent/config/refresh";
-    private static final String PATH_AGENT_STATUS = "/internal/ai/v1/agent/status";
-
-    /** 状态探测的超时 —— 必须短，理由见 probeClient 字段 */
-    private static final Duration PROBE_CONNECT_TIMEOUT = Duration.ofSeconds(2);
-    private static final Duration PROBE_READ_TIMEOUT = Duration.ofSeconds(3);
-
-    /** 邀约抽取的超时 —— 必须短于前端的 120 秒，理由见 invitationClient 字段 */
-    private static final Duration INVITATION_CONNECT_TIMEOUT = Duration.ofSeconds(3);
-    private static final Duration INVITATION_READ_TIMEOUT = Duration.ofSeconds(115);
-
-    /** 配置快照的超时 —— 读的是 Python 内存里的 dict，5 秒都算宽松，理由见 configClient 字段 */
-    private static final Duration CONFIG_CONNECT_TIMEOUT = Duration.ofSeconds(2);
-    private static final Duration CONFIG_READ_TIMEOUT = Duration.ofSeconds(5);
-
-    /** SSE 里数据行的前缀（Python 侧格式是 {@code data: {json}}） */
-    private static final String SSE_DATA_PREFIX = "data:";
 
     private final AiServiceProperties properties;
     private final RestClient restClient;
