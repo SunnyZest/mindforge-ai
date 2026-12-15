@@ -1,5 +1,6 @@
 package com.zest.mindforgeai.api;
 
+import com.zest.mindforgeai.client.ai.dto.chat.ChatDtos;
 import com.zest.mindforgeai.client.AiServiceClient;
 import com.zest.mindforgeai.common.constant.ErrorCode;
 import com.zest.mindforgeai.support.AbstractApiTest;
@@ -128,9 +129,9 @@ class RagSearchApiTest extends AbstractApiTest {
         long chunkSys = createChunk(docSys, system, myUserId, 3, "字节跳动一面真题解析");
 
         stubSearch(
-                new AiServiceClient.Source("v1", String.valueOf(docMine), String.valueOf(mine), 0,
+                new ChatDtos.Source("v1", String.valueOf(docMine), String.valueOf(mine), 0,
                         "MySQL 索引失效的三种典型场景", 0.91),
-                new AiServiceClient.Source("v2", String.valueOf(docSys), String.valueOf(system), 3,
+                new ChatDtos.Source("v2", String.valueOf(docSys), String.valueOf(system), 3,
                         "字节跳动一面真题解析", 0.77));
 
         var results = post(PATH, token, Map.of("query", "索引")).assertSuccess().data().path("results");
@@ -169,9 +170,9 @@ class RagSearchApiTest extends AbstractApiTest {
 
         stubSearch(
                 // 文档不存在
-                new AiServiceClient.Source("v1", "999999", String.valueOf(mine), 0, "野的", 0.9),
+                new ChatDtos.Source("v1", "999999", String.valueOf(mine), 0, "野的", 0.9),
                 // 文档在，但 chunkIndex 对不上（分块被重处理过）
-                new AiServiceClient.Source("v2", String.valueOf(createDoc(mine, myUserId, "a.md")),
+                new ChatDtos.Source("v2", String.valueOf(createDoc(mine, myUserId, "a.md")),
                         String.valueOf(mine), 99, "错位的", 0.8));
 
         assertThat(post(PATH, token, Map.of("query", "x")).assertSuccess()
@@ -235,12 +236,12 @@ class RagSearchApiTest extends AbstractApiTest {
         }
     }
 
-    private void stubSearch(AiServiceClient.Source... sources) {
+    private void stubSearch(ChatDtos.Source... sources) {
         stubSearch(true, sources);
     }
 
-    private void stubSearch(boolean reranked, AiServiceClient.Source... sources) {
-        when(aiServiceClient.search(any())).thenReturn(new AiServiceClient.SearchData(
+    private void stubSearch(boolean reranked, ChatDtos.Source... sources) {
+        when(aiServiceClient.search(any())).thenReturn(new ChatDtos.SearchData(
                 List.of(sources), sources.length, reranked));
     }
 
@@ -255,8 +256,8 @@ class RagSearchApiTest extends AbstractApiTest {
                 : Map.of("query", "x", "knowledgeBaseId", explicitKbId);
         post(PATH, token, body).assertSuccess();
 
-        ArgumentCaptor<AiServiceClient.SearchRequest> captor =
-                ArgumentCaptor.forClass(AiServiceClient.SearchRequest.class);
+        ArgumentCaptor<ChatDtos.SearchRequest> captor =
+                ArgumentCaptor.forClass(ChatDtos.SearchRequest.class);
         verify(aiServiceClient).search(captor.capture());
         return captor.getValue().knowledgeBaseId();
     }

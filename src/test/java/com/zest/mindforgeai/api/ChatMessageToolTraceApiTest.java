@@ -1,5 +1,6 @@
 package com.zest.mindforgeai.api;
 
+import com.zest.mindforgeai.client.ai.dto.chat.ChatDtos;
 import com.zest.mindforgeai.client.AiServiceClient;
 import com.zest.mindforgeai.support.AbstractApiTest;
 import org.junit.jupiter.api.BeforeEach;
@@ -41,14 +42,14 @@ class ChatMessageToolTraceApiTest extends AbstractApiTest {
     void agentToolTracePersistsToSubTable() {
         long conversationId = createConversation("工具轨迹分表测试");
 
-        List<AiServiceClient.ToolTraceItem> mockTraces = List.of(
-                new AiServiceClient.ToolTraceItem("call_1", "query_user_jobs", "查询求职看板",
+        List<ChatDtos.ToolTraceItem> mockTraces = List.of(
+                new ChatDtos.ToolTraceItem("call_1", "query_user_jobs", "查询求职看板",
                         "BUILTIN", Map.of("keyword", "后端"), true, 45, "找到 3 个相关职位", 1),
-                new AiServiceClient.ToolTraceItem("call_2", "search_knowledge_base", "智库检索",
+                new ChatDtos.ToolTraceItem("call_2", "search_knowledge_base", "智库检索",
                         "BUILTIN", Map.of("query", "分布式事务"), true, 120, "命中 2 条高频考点", 2)
         );
 
-        when(aiServiceClient.chat(any())).thenReturn(new AiServiceClient.ChatData(
+        when(aiServiceClient.chat(any())).thenReturn(new ChatDtos.ChatData(
                 "已为您查询到投递职位与相关考点",
                 List.of(),
                 false,
@@ -115,12 +116,12 @@ class ChatMessageToolTraceApiTest extends AbstractApiTest {
         String longArg = "A".repeat(600);
         String longOutput = "B".repeat(1200);
 
-        List<AiServiceClient.ToolTraceItem> mockTraces = List.of(
-                new AiServiceClient.ToolTraceItem("call_long", "heavy_tool", "超大输出工具",
+        List<ChatDtos.ToolTraceItem> mockTraces = List.of(
+                new ChatDtos.ToolTraceItem("call_long", "heavy_tool", "超大输出工具",
                         "BUILTIN", Map.of("content", longArg), true, 80, longOutput, 1)
         );
 
-        when(aiServiceClient.chat(any())).thenReturn(new AiServiceClient.ChatData(
+        when(aiServiceClient.chat(any())).thenReturn(new ChatDtos.ChatData(
                 "处理完成",
                 List.of(),
                 false,
@@ -154,13 +155,13 @@ class ChatMessageToolTraceApiTest extends AbstractApiTest {
     void deleteConversationCascadesToolTrace() {
         long conversationId = createConversation("级联删除轨迹测试");
 
-        when(aiServiceClient.chat(any())).thenReturn(new AiServiceClient.ChatData(
+        when(aiServiceClient.chat(any())).thenReturn(new ChatDtos.ChatData(
                 "回答完毕",
                 List.of(),
                 false,
                 true,
                 false,
-                List.of(new AiServiceClient.ToolTraceItem("call_del", "test_tool", "测试工具",
+                List.of(new ChatDtos.ToolTraceItem("call_del", "test_tool", "测试工具",
                         "BUILTIN", Map.of(), true, 10, "ok", 1))
         ));
 

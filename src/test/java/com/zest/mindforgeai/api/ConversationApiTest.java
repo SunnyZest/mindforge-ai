@@ -1,5 +1,6 @@
 package com.zest.mindforgeai.api;
 
+import com.zest.mindforgeai.client.ai.dto.chat.ChatDtos;
 import com.zest.mindforgeai.client.AiServiceClient;
 import com.zest.mindforgeai.common.constant.ErrorCode;
 import com.zest.mindforgeai.pojo.dto.SendMessageDTO;
@@ -266,7 +267,7 @@ class ConversationApiTest extends AbstractApiTest {
         long kbId = createKb("参考资料库", myUserId, 0);
         long docId = createDoc(kbId, myUserId, "索引优化.md");
         long chunkId = createChunk(docId, kbId, myUserId, 0, "MySQL 索引失效的三种典型场景");
-        stubChat(List.of(new AiServiceClient.Source(
+        stubChat(List.of(new ChatDtos.Source(
                 String.valueOf(chunkId), String.valueOf(docId), String.valueOf(kbId),
                 0, "MySQL 索引失效的三种典型场景", 0.91)));
 
@@ -305,7 +306,7 @@ class ConversationApiTest extends AbstractApiTest {
         createChunk(docId, kbId, myUserId, 0, "正文零");
         createChunk(docId, kbId, myUserId, 1, "正文一");
 
-        stubChat(List.of(new AiServiceClient.Source(
+        stubChat(List.of(new ChatDtos.Source(
                 "doc" + docId + "-chunk2", String.valueOf(docId), String.valueOf(kbId),
                 2, "正文二", 0.8)));
 
@@ -329,10 +330,10 @@ class ConversationApiTest extends AbstractApiTest {
                 "enableRerank", true,
                 "promptId", "12345")).assertSuccess();
 
-        ArgumentCaptor<AiServiceClient.ChatRequest> captor =
-                ArgumentCaptor.forClass(AiServiceClient.ChatRequest.class);
+        ArgumentCaptor<ChatDtos.ChatRequest> captor =
+                ArgumentCaptor.forClass(ChatDtos.ChatRequest.class);
         verify(aiServiceClient).chat(captor.capture());
-        AiServiceClient.ChatRequest sent = captor.getValue();
+        ChatDtos.ChatRequest sent = captor.getValue();
 
         assertThat(sent.query()).isEqualTo("x");
         assertThat(sent.topK()).isEqualTo(20);
@@ -352,8 +353,8 @@ class ConversationApiTest extends AbstractApiTest {
         post(PATH + "/" + id + "/messages", token, Map.of("message", "第一问")).assertSuccess();
         post(PATH + "/" + id + "/messages", token, Map.of("message", "第二问")).assertSuccess();
 
-        ArgumentCaptor<AiServiceClient.ChatRequest> captor =
-                ArgumentCaptor.forClass(AiServiceClient.ChatRequest.class);
+        ArgumentCaptor<ChatDtos.ChatRequest> captor =
+                ArgumentCaptor.forClass(ChatDtos.ChatRequest.class);
         verify(aiServiceClient, org.mockito.Mockito.times(2)).chat(captor.capture());
 
         // 第一次带上刚存的用户问题（loadHistory 在 saveMessage 之后跑，上下文才完整），
@@ -370,8 +371,8 @@ class ConversationApiTest extends AbstractApiTest {
     @DisplayName("开启 Agent 模式同步发消息：返回工具调用轨迹并持久化到 chat_message.tool_trace_json")
     void sendMessageWithAgentPersistsToolTrace() {
         long id = create("Agent 模式测试");
-        List<AiServiceClient.ToolTraceItem> mockTraces = List.of(
-                new AiServiceClient.ToolTraceItem(
+        List<ChatDtos.ToolTraceItem> mockTraces = List.of(
+                new ChatDtos.ToolTraceItem(
                         "call_rag_1",
                         "search_knowledge_base",
                         "知识库检索",
@@ -382,7 +383,7 @@ class ConversationApiTest extends AbstractApiTest {
                         "检索到 3 条关于传播特性的文档",
                         1
                 ),
-                new AiServiceClient.ToolTraceItem(
+                new ChatDtos.ToolTraceItem(
                         "call_calc_2",
                         "calculator",
                         "计算器",
@@ -395,7 +396,7 @@ class ConversationApiTest extends AbstractApiTest {
                 )
         );
 
-        when(aiServiceClient.chat(any())).thenReturn(new AiServiceClient.ChatData(
+        when(aiServiceClient.chat(any())).thenReturn(new ChatDtos.ChatData(
                 "Spring 事务传播行为主要有 REQUIRED、REQUIRES_NEW 等……",
                 List.of(),
                 true,
@@ -445,7 +446,7 @@ class ConversationApiTest extends AbstractApiTest {
 
         // 模拟 Python AI 服务的流式推送：2 轮工具调用 + 正文 + done
         doAnswer(invocation -> {
-            AiServiceClient.ChatStreamHandler handler = invocation.getArgument(1);
+            ChatDtos.ChatStreamHandler handler = invocation.getArgument(1);
             handler.onSources(List.of(), false, false);
 
             // 第 1 轮工具调用：检索
@@ -466,9 +467,9 @@ class ConversationApiTest extends AbstractApiTest {
 
             // 完成事件
             handler.onDone("基于 Redis 的分布式锁需要注意看门狗续期与原子释放。", true, List.of(
-                    new AiServiceClient.ToolTraceItem("call_step1", "search_knowledge_base", "智库检索", "BUILTIN",
+                    new ChatDtos.ToolTraceItem("call_step1", "search_knowledge_base", "智库检索", "BUILTIN",
                             Map.of("query", "分布式锁"), true, 180, "检索到 Redis 分布式锁实现方案", 1),
-                    new AiServiceClient.ToolTraceItem("call_step2", "lint_code", "代码质量审查", "BUILTIN",
+                    new ChatDtos.ToolTraceItem("call_step2", "lint_code", "代码质量审查", "BUILTIN",
                             Map.of("lang", "java"), true, 95, "未发现严重漏洞", 2)
             ));
             return null;
@@ -547,7 +548,7 @@ class ConversationApiTest extends AbstractApiTest {
 
         // 模拟异常场景：tool_call 产生后，tool_result 丢失/未返回，直接进入 onDone
         doAnswer(invocation -> {
-            AiServiceClient.ChatStreamHandler handler = invocation.getArgument(1);
+            ChatDtos.ChatStreamHandler handler = invocation.getArgument(1);
             handler.onSources(List.of(), false, false);
 
             handler.onToolCall("call_hang_1", "hanging_tool", "耗时工具", "BUILTIN",
@@ -599,12 +600,12 @@ class ConversationApiTest extends AbstractApiTest {
         long id = create("流式兜底恢复测试");
 
         doAnswer(invocation -> {
-            AiServiceClient.ChatStreamHandler handler = invocation.getArgument(1);
+            ChatDtos.ChatStreamHandler handler = invocation.getArgument(1);
             handler.onSources(List.of(), false, false);
             // 实时 tool_call/tool_result 均因网络抖动未送达，但在 done 中携带了完整 trace
             handler.onDelta("最终回答");
             handler.onDone("最终回答", true, List.of(
-                    new AiServiceClient.ToolTraceItem("call_fallback_1", "recovered_tool", "恢复的工具",
+                    new ChatDtos.ToolTraceItem("call_fallback_1", "recovered_tool", "恢复的工具",
                             "BUILTIN", Map.of("key", "val"), true, 50, "兜底成功", 1)
             ));
             return null;
@@ -799,8 +800,8 @@ class ConversationApiTest extends AbstractApiTest {
         stubChat(List.of());
     }
 
-    private void stubChat(List<AiServiceClient.Source> sources) {
-        when(aiServiceClient.chat(any())).thenReturn(new AiServiceClient.ChatData(
+    private void stubChat(List<ChatDtos.Source> sources) {
+        when(aiServiceClient.chat(any())).thenReturn(new ChatDtos.ChatData(
                 "索引失效通常是这三种情况……", sources, true, true, false));
     }
 

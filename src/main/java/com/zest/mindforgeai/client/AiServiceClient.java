@@ -36,6 +36,7 @@ import java.util.Map;
 import java.util.function.Supplier;
 
 import static com.zest.mindforgeai.client.ai.AiServiceConstants.*;
+import static com.zest.mindforgeai.client.ai.dto.chat.ChatDtos.*;
 
 /**
  * 调 Python AI 服务（Java → Python 方向）。
@@ -749,135 +750,11 @@ public class AiServiceClient {
         return new BizException(ErrorCode.AI_SERVICE_ERROR);
     }
 
-    /**
-     * 流式对话的事件回调。
-     * <p>
-     * 四个方法对应 Python 侧的四种事件，语义见 {@link #chatStream}。
-     * 抽成接口而不是返回一个 List —— 流是<b>边到边处理</b>的，
-     * 攒完再返回就失去了流式的意义。
-     */
-    public interface ChatStreamHandler {
-
-        /** 检索结果（流的第一个事件）。先推给前端，用户能立刻看到参考了哪几段 */
-        void onSources(List<Source> sources, boolean hasContext, boolean contextTruncated);
-
-        /** Agent 工具开始调用事件 */
-        default void onToolCall(String callId, String toolName, String displayName,
-                                String toolType, Map<String, Object> arguments, Integer step) {
-        }
-
-        /** Agent 工具执行完成事件 */
-        default void onToolResult(String callId, String toolName, String displayName,
-                                  boolean success, int durationMs, String summary, Integer step) {
-        }
-
-        /** 一段增量文本，可能有几十上百个 */
-        void onDelta(String text);
-
-        /** 生成完成。{@code hasAnswer = false} 表示模型判定资料答不了（返回了兜底话术） */
-        void onDone(String answer, boolean hasAnswer);
-
-        /** 生成完成（带 Agent 工具调度轨迹） */
-        default void onDone(String answer, boolean hasAnswer, List<ToolTraceItem> toolTrace) {
-            onDone(answer, hasAnswer);
-        }
-
-        /**
-         * 出错 —— <b>它代替 {@code onDone}，不会两个都来</b>。
-         * <p>
-         * ⚠️ 可能是「吐到一半才失败」，此时前面的 delta 已经推出去了，
-         * 调用方要让用户知道「已输出的部分可能不完整」。
-         */
-        void onError(int code, String message);
-    }
-
     // ---------- 报文结构 ----------
 
     /** Python 侧统一响应包装：{@code {code, message, data}} */
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record AiEnvelope<T>(Integer code, String message, T data) {
-    }
-
-    /** 一轮历史消息 */
-    public record HistoryItem(String role, String content) {
-    }
-
-    public record ChatRequest(String userId,
-                              String knowledgeBaseId,
-                              String conversationId,
-                              String query,
-                              Integer topK,
-                              Boolean enableRerank,
-                              /**
-                               * 回答风格（sys_prompt 的版本行 id）。
-                               * <p>
-                               * 可空 = 用管理员设的默认风格。Python 侧找不到这条
-                               * （被下线了 / 不可选）时也会回退默认，不会让提问失败。
-                               */
-                              String promptId,
-                              List<HistoryItem> history,
-                              Boolean enableAgent) {
-        public ChatRequest(String userId,
-                           String knowledgeBaseId,
-                           String conversationId,
-                           String query,
-                           Integer topK,
-                           Boolean enableRerank,
-                           String promptId,
-                           List<HistoryItem> history) {
-            this(userId, knowledgeBaseId, conversationId, query, topK, enableRerank, promptId, history, false);
-        }
-    }
-
-    /** 对话结果 */
-    @JsonIgnoreProperties(ignoreUnknown = true)
-    public record ChatData(String answer,
-                           List<Source> sources,
-                           Boolean hasContext,
-                           Boolean hasAnswer,
-                           Boolean contextTruncated,
-                           List<ToolTraceItem> toolTrace) {
-        public ChatData(String answer,
-                        List<Source> sources,
-                        Boolean hasContext,
-                        Boolean hasAnswer,
-                        Boolean contextTruncated) {
-            this(answer, sources, hasContext, hasAnswer, contextTruncated, null);
-        }
-    }
-
-    /** Agent 工具调用轨迹（Python 同步 /rag/chat 返回项） */
-    @JsonIgnoreProperties(ignoreUnknown = true)
-    public record ToolTraceItem(String callId,
-                                String toolName,
-                                String displayName,
-                                String toolType,
-                                Map<String, Object> arguments,
-                                Boolean success,
-                                Integer durationMs,
-                                String summary,
-                                Integer step) {
-    }
-
-    /** 引用来源。字段名对齐 Python 侧的 camelCase */
-    @JsonIgnoreProperties(ignoreUnknown = true)
-    public record Source(String chunkId,
-                         String documentId,
-                         String knowledgeBaseId,
-                         Integer chunkIndex,
-                         String content,
-                         Double score) {
-    }
-
-    public record SearchRequest(String userId,
-                                String knowledgeBaseId,
-                                String query,
-                                Integer topK,
-                                Boolean enableRerank) {
-    }
-
-    @JsonIgnoreProperties(ignoreUnknown = true)
-    public record SearchData(List<Source> results, Integer total, Boolean reranked) {
     }
 
     // ---------- 状态探测 ----------
