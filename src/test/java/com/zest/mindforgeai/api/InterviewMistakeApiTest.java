@@ -1,5 +1,6 @@
 package com.zest.mindforgeai.api;
 
+import com.zest.mindforgeai.client.ai.dto.interview.InterviewDtos;
 import com.zest.mindforgeai.client.AiServiceClient;
 import com.zest.mindforgeai.common.constant.ErrorCode;
 import com.zest.mindforgeai.support.AbstractApiTest;
@@ -213,25 +214,25 @@ class InterviewMistakeApiTest extends AbstractApiTest {
 
     private void stubGenerate() {
         when(aiServiceClient.generateQuestions(any())).thenReturn(
-                new AiServiceClient.InterviewGenerateData(List.of(
-                        new AiServiceClient.InterviewGenerateData.Question(
+                new InterviewDtos.InterviewGenerateData(List.of(
+                        new InterviewDtos.InterviewGenerateData.Question(
                                 1, "TECHNICAL", "讲讲 JVM 的内存模型和你做过的调优。",
                                 List.of("堆与栈", "GC 算法", "一次真实案例"), "HARD"),
-                        new AiServiceClient.InterviewGenerateData.Question(
+                        new InterviewDtos.InterviewGenerateData.Question(
                                 2, "TECHNICAL", "缓存与数据库的一致性怎么保证？",
                                 List.of("双写一致", "延迟双删", "最终一致"), "MEDIUM"),
-                        new AiServiceClient.InterviewGenerateData.Question(
+                        new InterviewDtos.InterviewGenerateData.Question(
                                 3, "TECHNICAL", "线上 CPU 飙高你怎么排查？",
                                 List.of("top", "jstack", "定位到具体线程"), "MEDIUM"))));
     }
 
     private void stubAnalyzeAnswer(double score) {
         when(aiServiceClient.analyzeAnswer(any())).thenReturn(
-                new AiServiceClient.InterviewAnalyzeData(
+                new InterviewDtos.InterviewAnalyzeData(
                         score,
-                        new AiServiceClient.InterviewAnalyzeData.Technical(
+                        new InterviewDtos.InterviewAnalyzeData.Technical(
                                 score - 5.0, List.of("概念清楚"), List.of("缺少真实案例")),
-                        new AiServiceClient.InterviewAnalyzeData.Communication(
+                        new InterviewDtos.InterviewAnalyzeData.Communication(
                                 score + 5.0, List.of("有点绕")),
                         List.of("GC 调优"),
                         "方向对，但没有落到自己做过的具体事情上。",
@@ -240,7 +241,7 @@ class InterviewMistakeApiTest extends AbstractApiTest {
 
     private void stubReport() {
         when(aiServiceClient.buildReport(any())).thenReturn(
-                new AiServiceClient.InterviewReportData(
+                new InterviewDtos.InterviewReportData(
                         9.9, 7.7, 18.0, 8.0,
                         // 这两个维度是可空的，错题本用例不关心，给 null 即可
                         null, null,

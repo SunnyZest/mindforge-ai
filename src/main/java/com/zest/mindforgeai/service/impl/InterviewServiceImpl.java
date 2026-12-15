@@ -1,5 +1,6 @@
 package com.zest.mindforgeai.service.impl;
 
+import com.zest.mindforgeai.client.ai.dto.interview.InterviewDtos;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.toolkit.support.SFunction;
 
@@ -10,12 +11,12 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.zest.mindforgeai.client.AiServiceClient;
-import com.zest.mindforgeai.client.AiServiceClient.InterviewAnalyzeData;
-import com.zest.mindforgeai.client.AiServiceClient.InterviewAnalyzeRequest;
-import com.zest.mindforgeai.client.AiServiceClient.InterviewGenerateData;
-import com.zest.mindforgeai.client.AiServiceClient.InterviewGenerateRequest;
-import com.zest.mindforgeai.client.AiServiceClient.InterviewReportData;
-import com.zest.mindforgeai.client.AiServiceClient.InterviewReportRequest;
+import com.zest.mindforgeai.client.ai.dto.interview.InterviewDtos.InterviewAnalyzeData;
+import com.zest.mindforgeai.client.ai.dto.interview.InterviewDtos.InterviewAnalyzeRequest;
+import com.zest.mindforgeai.client.ai.dto.interview.InterviewDtos.InterviewGenerateData;
+import com.zest.mindforgeai.client.ai.dto.interview.InterviewDtos.InterviewGenerateRequest;
+import com.zest.mindforgeai.client.ai.dto.interview.InterviewDtos.InterviewReportData;
+import com.zest.mindforgeai.client.ai.dto.interview.InterviewDtos.InterviewReportRequest;
 import com.zest.mindforgeai.common.constant.AuditConstants;
 import com.zest.mindforgeai.common.constant.AiQuotaScene;
 import com.zest.mindforgeai.common.query.SortSupport;

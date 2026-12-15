@@ -37,6 +37,7 @@ import java.util.function.Supplier;
 
 import static com.zest.mindforgeai.client.ai.AiServiceConstants.*;
 import static com.zest.mindforgeai.client.ai.dto.chat.ChatDtos.*;
+import static com.zest.mindforgeai.client.ai.dto.interview.InterviewDtos.*;
 import static com.zest.mindforgeai.client.ai.dto.resume.ResumeDtos.*;
 
 /**
@@ -817,116 +818,6 @@ public class AiServiceClient {
                                      String confidence,
                                      List<String> basis,
                                      List<String> factors) {
-    }
-
-    // ---------- AI 面试 ----------
-    public record InterviewGenerateRequest(String userId,
-                                           String interviewId,
-                                           String interviewType,
-                                           String difficulty,
-                                           Integer questionCount,
-                                           String resumeText,
-                                           String jobText,
-                                           String knowledgeBaseId) {
-        public InterviewGenerateRequest(String userId,
-                                        String interviewId,
-                                        String interviewType,
-                                        String difficulty,
-                                        Integer questionCount,
-                                        String resumeText,
-                                        String jobText) {
-            this(userId, interviewId, interviewType, difficulty, questionCount, resumeText, jobText, null);
-        }
-    }
-
-    @JsonIgnoreProperties(ignoreUnknown = true)
-    public record InterviewGenerateData(List<Question> questions) {
-
-        /**
-         * 单道题。
-         * <p>
-         * {@code questionNo} 由 Python 侧重排成 1..N（不信模型给的编号），
-         * 所以这里直接用它当 {@code interview_question.question_no}。
-         */
-        @JsonIgnoreProperties(ignoreUnknown = true)
-        public record Question(Integer questionNo,
-                               String questionType,
-                               String question,
-                               List<String> expectedPoints,
-                               String difficulty) {
-        }
-    }
-
-    public record InterviewAnalyzeRequest(String userId,
-                                          String interviewId,
-                                          String question,
-                                          String answer,
-                                          List<String> expectedPoints,
-                                          String interviewType) {
-    }
-
-    /**
-     * 单题评分结果。
-     * <p>
-     * 字段名对齐 Python 侧 {@code interview._normalize_analysis}。
-     * 三个分数都是 <b>0~100</b>（不是文档示例里的 0~1）。
-     */
-    @JsonIgnoreProperties(ignoreUnknown = true)
-    public record InterviewAnalyzeData(Double score,
-                                       Technical technical,
-                                       Communication communication,
-                                       List<String> missingPoints,
-                                       String comment,
-                                       String followUp) {
-
-        @JsonIgnoreProperties(ignoreUnknown = true)
-        public record Technical(Double score, List<String> strengths, List<String> weaknesses) {
-        }
-
-        @JsonIgnoreProperties(ignoreUnknown = true)
-        public record Communication(Double clarity, List<String> issues) {
-        }
-    }
-
-    public record InterviewReportRequest(String userId,
-                                         String interviewId,
-                                         String interviewType,
-                                         String jobTitle,
-                                         List<ReportItem> items) {
-
-        /**
-         * 报告里的单题记录。
-         * <p>
-         * {@code analysis} 用 {@link JsonNode} —— 它就是 {@code interview_question.ai_analysis}
-         * 里存的那段 JSON，原样取出带过去，不用反序列化再序列化一遍。
-         */
-        public record ReportItem(Integer questionNo,
-                                 String question,
-                                 String answer,
-                                 Double score,
-                                 JsonNode analysis) {
-        }
-    }
-
-    /**
-     * 复盘报告。
-     * <p>
-     * 字段名对齐 Python 侧 {@code interview._normalize_report}，
-     * 也直接对齐 {@code interview_report} 表的列 —— 调用方拿到就能落库。
-     */
-    @JsonIgnoreProperties(ignoreUnknown = true)
-    public record InterviewReportData(Double overallScore,
-                                      Double technicalScore,
-                                      Double communicationScore,
-                                      Double problemSolvingScore,
-                                      // 工程规范 / 岗位契合：都可空，且允许只给其中一个。
-                                      // 老版本 Python 不返回这两个 key —— @JsonIgnoreProperties 兜着，不会是 null 之外的麻烦
-                                      Double engineeringScore,
-                                      Double jobFitScore,
-                                      List<String> strengths,
-                                      List<String> weaknesses,
-                                      List<String> suggestions,
-                                      String reportText) {
     }
 
     // ---------- 网页正文提取工具 ----------
