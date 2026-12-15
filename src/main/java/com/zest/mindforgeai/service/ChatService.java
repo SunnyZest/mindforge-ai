@@ -1,6 +1,5 @@
 package com.zest.mindforgeai.service;
 
-import com.zest.mindforgeai.client.ai.dto.chat.ChatDtos;
 import com.zest.mindforgeai.pojo.dto.RagFeedbackDTO;
 import com.zest.mindforgeai.pojo.dto.RagSearchDTO;
 import com.zest.mindforgeai.pojo.dto.SendMessageDTO;
@@ -68,7 +67,7 @@ public interface ChatService {
     /**
      * 流式提问的事件回调。
      * <p>
-     * 和 {@link com.zest.mindforgeai.client.ChatDtos.ChatStreamHandler} 的区别：
+     * 和 {@link com.zest.mindforgeai.client.ai.chat.ChatStreamHandler} 的区别：
      * 那个是「AI 服务返回了什么」，这个是「业务层处理完该告诉前端什么」——
      * 引用已经从向量库 id 翻译成了数据库 id，{@code done} 里也带上了落库后的消息 id。
      */

@@ -1,6 +1,12 @@
 package com.zest.mindforgeai.service.impl;
 
-import com.zest.mindforgeai.client.ai.dto.chat.ChatDtos;
+import com.zest.mindforgeai.client.ai.chat.dto.ChatRequest;
+import com.zest.mindforgeai.client.ai.chat.dto.ChatResponse;
+import com.zest.mindforgeai.client.ai.chat.dto.RagSource;
+import com.zest.mindforgeai.client.ai.chat.dto.HistoryItem;
+import com.zest.mindforgeai.client.ai.chat.dto.SearchRequest;
+import com.zest.mindforgeai.client.ai.chat.dto.SearchResponse;
+import com.zest.mindforgeai.client.ai.chat.dto.ToolTraceItem;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -129,12 +135,12 @@ public class ChatServiceImpl implements ChatService {
         saveMessage(conversationId, userId, ChatConstants.ROLE_USER, dto.getMessage(), null);
 
         // ② 取最近几轮历史（在存完用户消息之后取，这样上下文是完整的）
-        List<ChatDtos.HistoryItem> history = loadHistory(conversationId);
+        List<HistoryItem> history = loadHistory(conversationId);
 
         // ③ 调 AI 服务 —— 这一步不占数据库事务
         boolean enableAgent = Boolean.TRUE.equals(dto.getEnableAgent());
         String effectiveKbIds = resolveEffectiveKbIds(kbId, enableAgent);
-        ChatDtos.ChatData data = aiClient.chat(new ChatDtos.ChatRequest(
+        ChatResponse data = aiClient.chat(new ChatRequest(
                 String.valueOf(userId),
                 effectiveKbIds,
                 String.valueOf(conversationId),
@@ -169,7 +175,7 @@ public class ChatServiceImpl implements ChatService {
     }
 
     private SendMessageResultVO buildSendMessageResult(Long assistantId,
-                                                       ChatDtos.ChatData data,
+                                                       ChatResponse data,
                                                        List<SourceVO> sources,
                                                        List<ChatToolTraceVO> toolTrace) {
         SendMessageResultVO result = new SendMessageResultVO();
@@ -205,16 +211,16 @@ public class ChatServiceImpl implements ChatService {
         saveMessage(conversationId, userId, ChatConstants.ROLE_USER, dto.getMessage(), null);
 
         // ② 取历史（在存完用户消息之后取，上下文才完整）
-        List<ChatDtos.HistoryItem> history = loadHistory(conversationId);
+        List<HistoryItem> history = loadHistory(conversationId);
 
         // ③ 累积器与事件桥接：由 ChatStreamBridge 管理状态流转与最终落库
         boolean enableAgent = Boolean.TRUE.equals(dto.getEnableAgent());
         String effectiveKbIds = resolveEffectiveKbIds(kbId, enableAgent);
 
-        ChatDtos.ChatStreamHandler bridge = new ChatStreamBridge(
+        com.zest.mindforgeai.client.ai.chat.ChatStreamHandler bridge = new ChatStreamBridge(
                 conversationId, userId, conversation.getModelName(), handler);
 
-        aiClient.chatStream(new ChatDtos.ChatRequest(
+        aiClient.chatStream(new ChatRequest(
                 String.valueOf(userId),
                 effectiveKbIds,
                 String.valueOf(conversationId),
@@ -226,12 +232,12 @@ public class ChatServiceImpl implements ChatService {
                 enableAgent), bridge);
     }
 
-    private class ChatStreamBridge implements ChatDtos.ChatStreamHandler {
+    private class ChatStreamBridge implements com.zest.mindforgeai.client.ai.chat.ChatStreamHandler {
         private final Long conversationId;
         private final Long userId;
         private final String modelName;
         private final ChatStreamHandler handler;
-        private final List<ChatDtos.Source> collected = new ArrayList<>();
+        private final List<RagSource> collected = new ArrayList<>();
         private final List<ChatToolTraceVO> collectedTraces = new ArrayList<>();
         private final Map<String, ChatToolTraceVO> traceByCallId = new HashMap<>();
         private final StringBuilder streamed = new StringBuilder();
@@ -244,7 +250,7 @@ public class ChatServiceImpl implements ChatService {
         }
 
         @Override
-        public void onSources(List<ChatDtos.Source> sources,
+        public void onSources(List<RagSource> sources,
                               boolean hasContext, boolean contextTruncated) {
             collected.clear();
             if (sources != null) {
@@ -317,7 +323,7 @@ public class ChatServiceImpl implements ChatService {
         }
 
         @Override
-        public void onDone(String fullAnswer, boolean hasAnswer, List<ChatDtos.ToolTraceItem> doneTraces) {
+        public void onDone(String fullAnswer, boolean hasAnswer, List<ToolTraceItem> doneTraces) {
             String answer = fullAnswer != null ? fullAnswer : streamed.toString();
 
             // 双保险：若 stream 过程中未收到实时 tool_call/tool_result 事件，以 done 携带的完整轨迹兜底
@@ -347,14 +353,14 @@ public class ChatServiceImpl implements ChatService {
             handler.onDone(String.valueOf(assistantId), answer, hasAnswer, collectedTraces);
         }
 
-        private void mergeDoneTraces(List<ChatDtos.ToolTraceItem> doneTraces) {
+        private void mergeDoneTraces(List<ToolTraceItem> doneTraces) {
             Map<String, ChatToolTraceVO> existingMap = new HashMap<>();
             for (ChatToolTraceVO trace : collectedTraces) {
                 if (StringUtils.hasText(trace.getCallId())) {
                     existingMap.put(trace.getCallId(), trace);
                 }
             }
-            for (ChatDtos.ToolTraceItem item : doneTraces) {
+            for (ToolTraceItem item : doneTraces) {
                 String callId = item.callId();
                 if (StringUtils.hasText(callId) && existingMap.containsKey(callId)) {
                     ChatToolTraceVO trace = existingMap.get(callId);
@@ -419,7 +425,7 @@ public class ChatServiceImpl implements ChatService {
         // 之前这里没有配额，脚本可以按 IP 限流上限无限刷 —— 现在纳入统一闸门。
         aiQuotaService.consume(AiQuotaScene.RAG_SEARCH, SecurityUtils.getUserId());
 
-        ChatDtos.SearchData data = aiClient.search(new ChatDtos.SearchRequest(
+        SearchResponse data = aiClient.search(new SearchRequest(
                 String.valueOf(SecurityUtils.getUserId()),
                 effectiveKbIds,
                 dto.getQuery(),
@@ -441,7 +447,7 @@ public class ChatServiceImpl implements ChatService {
      * 与聊天引用一样，悬空引用（向量库有、MySQL 里分块已被重处理删掉）直接跳过 ——
      * 总比让前端点进去报 404 好。
      */
-    private List<SearchHitVO> toSearchHits(List<ChatDtos.Source> sources) {
+    private List<SearchHitVO> toSearchHits(List<RagSource> sources) {
         if (sources == null || sources.isEmpty()) {
             return List.of();
         }
@@ -452,7 +458,7 @@ public class ChatServiceImpl implements ChatService {
         Map<Long, KnowledgeBase> kbMap = loadKnowledgeBases(docMap);
 
         List<SearchHitVO> hits = new ArrayList<>(sources.size());
-        for (ChatDtos.Source src : sources) {
+        for (RagSource src : sources) {
             SearchHitVO hit = buildSearchHit(src, docMap, chunkIdMap, kbMap);
             if (hit != null) {
                 hits.add(hit);
@@ -461,7 +467,7 @@ public class ChatServiceImpl implements ChatService {
         return hits;
     }
 
-    private SearchHitVO buildSearchHit(ChatDtos.Source src,
+    private SearchHitVO buildSearchHit(RagSource src,
                                        Map<Long, Document> docMap,
                                        Map<String, Long> chunkIdMap,
                                        Map<Long, KnowledgeBase> kbMap) {
@@ -567,12 +573,12 @@ public class ChatServiceImpl implements ChatService {
         return message.getId();
     }
 
-    private List<ChatToolTraceVO> toToolTraceVOs(List<ChatDtos.ToolTraceItem> items) {
+    private List<ChatToolTraceVO> toToolTraceVOs(List<ToolTraceItem> items) {
         if (items == null || items.isEmpty()) {
             return List.of();
         }
         List<ChatToolTraceVO> list = new ArrayList<>(items.size());
-        for (ChatDtos.ToolTraceItem item : items) {
+        for (ToolTraceItem item : items) {
             list.add(new ChatToolTraceVO()
                     .setCallId(StringUtils.hasText(item.callId()) ? item.callId() : ("call_" + (list.size() + 1)))
                     .setToolName(item.toolName())
@@ -653,7 +659,7 @@ public class ChatServiceImpl implements ChatService {
      * 先倒序取 N 条再翻回来 —— 直接正序取会拿到「最早的几条」，
      * 那对多轮对话没用。
      */
-    private List<ChatDtos.HistoryItem> loadHistory(Long conversationId) {
+    private List<HistoryItem> loadHistory(Long conversationId) {
         int limit = ChatConstants.MAX_HISTORY_ROUNDS * 2;
 
         List<ChatMessage> recent = messageMapper.selectList(
@@ -671,7 +677,7 @@ public class ChatServiceImpl implements ChatService {
 
         // AI 服务那边只认 user / assistant（小写）
         return recent.stream()
-                .map(m -> new ChatDtos.HistoryItem(
+                .map(m -> new HistoryItem(
                         ChatConstants.ROLE_USER.equals(m.getRole()) ? "user" : "assistant",
                         m.getContent()))
                 .toList();
@@ -682,7 +688,7 @@ public class ChatServiceImpl implements ChatService {
      * <p>
      * 一次查出涉及的文档名，避免逐条查 document。
      */
-    private List<SourceVO> saveSources(Long messageId, List<ChatDtos.Source> sources) {
+    private List<SourceVO> saveSources(Long messageId, List<RagSource> sources) {
         List<SourceVO> result = toSourceVOs(sources);
 
         for (SourceVO vo : result) {
@@ -715,7 +721,7 @@ public class ChatServiceImpl implements ChatService {
      * 存 vector_id 的话那个接口查不到东西。
      * 所以这里用 {@code (documentId, chunkIndex)} 反查真正的分块 id。
      */
-    private List<SourceVO> toSourceVOs(List<ChatDtos.Source> sources) {
+    private List<SourceVO> toSourceVOs(List<RagSource> sources) {
         if (sources == null || sources.isEmpty()) {
             return List.of();
         }
@@ -725,7 +731,7 @@ public class ChatServiceImpl implements ChatService {
         Map<String, Long> chunkIdMap = loadChunkIdMap(documentIds);
 
         List<SourceVO> result = new ArrayList<>(sources.size());
-        for (ChatDtos.Source src : sources) {
+        for (RagSource src : sources) {
             SourceVO sourceVO = buildSourceVO(src, docMap, chunkIdMap);
             if (sourceVO != null) {
                 result.add(sourceVO);
@@ -734,7 +740,7 @@ public class ChatServiceImpl implements ChatService {
         return result;
     }
 
-    private SourceVO buildSourceVO(ChatDtos.Source src,
+    private SourceVO buildSourceVO(RagSource src,
                                    Map<Long, Document> docMap,
                                    Map<String, Long> chunkIdMap) {
         Long documentId = parseLong(src.documentId());
@@ -767,7 +773,7 @@ public class ChatServiceImpl implements ChatService {
         return SourceVO.of(source, doc.getFileName());
     }
 
-    private List<Long> extractDistinctDocumentIds(List<ChatDtos.Source> sources) {
+    private List<Long> extractDistinctDocumentIds(List<RagSource> sources) {
         return sources.stream()
                 .map(s -> parseLong(s.documentId()))
                 .filter(Objects::nonNull)

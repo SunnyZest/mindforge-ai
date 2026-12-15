@@ -4,6 +4,12 @@ import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.zest.mindforgeai.client.ai.chat.AiChatClient;
+import com.zest.mindforgeai.client.ai.chat.ChatStreamHandler;
+import com.zest.mindforgeai.client.ai.chat.dto.ChatRequest;
+import com.zest.mindforgeai.client.ai.chat.dto.ChatResponse;
+import com.zest.mindforgeai.client.ai.chat.dto.SearchRequest;
+import com.zest.mindforgeai.client.ai.chat.dto.SearchResponse;
 import com.zest.mindforgeai.common.constant.ErrorCode;
 import com.zest.mindforgeai.common.context.TraceIdHolder;
 import com.zest.mindforgeai.common.exception.BizException;
@@ -36,7 +42,6 @@ import java.util.Map;
 import java.util.function.Supplier;
 
 import static com.zest.mindforgeai.client.ai.AiServiceConstants.*;
-import static com.zest.mindforgeai.client.ai.dto.chat.ChatDtos.*;
 import static com.zest.mindforgeai.client.ai.dto.interview.InterviewDtos.*;
 import static com.zest.mindforgeai.client.ai.dto.resume.ResumeDtos.*;
 
@@ -99,10 +104,14 @@ public class AiServiceClient {
     private final RestClient configClient;
 
     private final ObjectMapper objectMapper;
+    private final AiChatClient chatClient;
 
-    public AiServiceClient(AiServiceProperties properties, ObjectMapper objectMapper) {
+    public AiServiceClient(AiServiceProperties properties,
+                           ObjectMapper objectMapper,
+                           AiChatClient chatClient) {
         this.properties = properties;
         this.objectMapper = objectMapper;
+        this.chatClient = chatClient;
 
         SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
         factory.setConnectTimeout((int) properties.getConnectTimeout().toMillis());
@@ -157,21 +166,12 @@ public class AiServiceClient {
      *
      * @throws BizException AI_SERVICE_ERROR / AI_SERVICE_TIMEOUT
      */
-    public ChatData chat(ChatRequest request) {
-        AiEnvelope<ChatData> envelope = post(PATH_CHAT, request,
-                new ParameterizedTypeReference<>() {
-                });
-        return envelope.data();
+    public ChatResponse chat(ChatRequest request) {
+        return chatClient.chat(request);
     }
 
-    /**
-     * 只检索，不生成回答。
-     */
-    public SearchData search(SearchRequest request) {
-        AiEnvelope<SearchData> envelope = post(PATH_SEARCH, request,
-                new ParameterizedTypeReference<>() {
-                });
-        return envelope.data();
+    public SearchResponse search(SearchRequest request) {
+        return chatClient.search(request);
     }
 
     /**
@@ -202,159 +202,9 @@ public class AiServiceClient {
         }
     }
 
-    /**
-     * 流式对话：边生成边把事件回调给调用方。
-     * <p>
-     * Python 侧返回的是 SSE（{@code text/event-stream}），事件序列：
-     * <pre>
-     *   sources → delta × N → done
-     *                    ↘ error（出问题时【代替】done）
-     * </pre>
-     * <b>为什么先推 sources</b>：检索在调模型之前就完成了，先推给前端，
-     * 用户能立刻看到「参考了哪几段」，不用等生成完（实测首字节 0.45 秒，
-     * 而完整回答要 8.7 秒）。
-     * <p>
-     * ⚠️ <b>这是同步阻塞方法</b> —— 它会一直读到流结束（几十秒）才返回。
-     * 调用方如果是在 HTTP 请求线程上调的，必须自己丢到异步线程里。
-     * <p>
-     * ⚠️ <b>只解析 {@code data:} 行，不看 {@code event:} 行</b> ——
-     * Python 侧刻意把 {@code type} 也放进了 data 里，就是为了让这里省掉一个状态机
-     * （不用记住「上一条 event 是什么」）。见 Python 侧 {@code _sse()} 的说明。
-     *
-     * @param handler 事件回调。⚠️ 它在【读取流的那个线程】上被调用，别在里面做重活
-     * @throws BizException 连不上 / 读超时（AI_SERVICE_TIMEOUT）、
-     *                      非 2xx（按 Python 的错误码翻译）、流中断（AI_SERVICE_ERROR）
-     */
+    /** 流式对话委托给 Chat 域 client。 */
     public void chatStream(ChatRequest request, ChatStreamHandler handler) {
-        try {
-            restClient.post()
-                    .uri(PATH_CHAT_STREAM)
-                    .header(HEADER_TRACE_ID, currentTraceId())
-                    .header(HEADER_USER_ID, currentUserId())
-                    .body(request)
-                    .exchange((req, res) -> {
-                        readSseStream(res, handler);
-                        return null;
-                    });
-
-        } catch (BizException e) {
-            throw e;
-
-        } catch (ResourceAccessException e) {
-            log.error("流式对话连接失败 path={}", PATH_CHAT_STREAM, e);
-            throw new BizException(ErrorCode.AI_SERVICE_TIMEOUT, "AI 服务暂时不可用，请稍后重试");
-
-        } catch (RestClientException e) {
-            // 流读到一半断了 / 响应读不出来。
-            // ⚠️ 走到这里时【前端可能已经看到部分回答】了，错误信息要说清这一点，
-            //    否则用户会把半截回答当成完整答案（同 Python 侧 LlmCallError 的处理）。
-            log.error("流式对话中断 path={}", PATH_CHAT_STREAM, e);
-            throw new BizException(ErrorCode.AI_SERVICE_ERROR, "AI 回答中断，已输出的内容可能不完整");
-
-        } catch (Exception e) {
-            log.error("流式对话出现未知错误 path={}", PATH_CHAT_STREAM, e);
-            throw new BizException(ErrorCode.AI_SERVICE_ERROR, "调用 AI 服务失败");
-        }
-    }
-
-    /**
-     * 读 SSE 流并逐条回调。
-     * <p>
-     * 只认 {@code data:} 开头的行：{@code event:} 行和空行都跳过
-     * （理由见 {@link #chatStream}）。
-     */
-    private void readSseStream(ClientHttpResponse res, ChatStreamHandler handler) throws IOException {
-        HttpStatusCode status = res.getStatusCode();
-        if (!status.is2xxSuccessful()) {
-            // ⚠️ 这里能正常读到状态码，是因为【流还没开始推】——
-            //    Python 侧一旦开始推事件，响应头就发出去了，状态码只能是 200，
-            //    所有运行时错误改走 error 事件。见 internal.py 里的三条约束。
-            String body = new String(res.getBody().readAllBytes(), StandardCharsets.UTF_8);
-            log.error("AI 服务返回异常状态 path={} status={} body={}",
-                    PATH_CHAT_STREAM, status, body);
-            throw translateErrorStatus(status, body);
-        }
-
-        try (BufferedReader reader = new BufferedReader(
-                new InputStreamReader(res.getBody(), StandardCharsets.UTF_8))) {
-
-            String line;
-            while ((line = reader.readLine()) != null) {
-                if (!line.startsWith(SSE_DATA_PREFIX)) {
-                    continue;
-                }
-                String payload = line.substring(SSE_DATA_PREFIX.length()).trim();
-                if (!payload.isEmpty()) {
-                    dispatchSseEvent(payload, handler);
-                }
-            }
-        }
-    }
-
-    /** 按 data 里的 {@code type} 分发。解析不了的事件跳过，不让整条流挂掉 */
-    private void dispatchSseEvent(String payload, ChatStreamHandler handler) {
-        JsonNode node;
-        try {
-            node = objectMapper.readTree(payload);
-        } catch (Exception e) {
-            log.warn("流式对话的事件不是合法 JSON，已跳过：{}", payload);
-            return;
-        }
-
-        if (!node.has("type") && node.has("content")) {
-            handler.onDelta(node.path("content").asText(""));
-            return;
-        }
-
-        String type = node.path("type").asText("");
-        switch (type) {
-            case "sources" -> handler.onSources(
-                    objectMapper.convertValue(node.path("sources"),
-                            new TypeReference<List<Source>>() {
-                            }),
-                    node.path("hasContext").asBoolean(false),
-                    node.path("contextTruncated").asBoolean(false));
-            case "tool_call" -> handler.onToolCall(
-                    node.path("callId").asText(""),
-                    node.path("toolName").asText(""),
-                    node.path("displayName").asText(""),
-                    node.path("toolType").asText(""),
-                    node.has("arguments") && node.get("arguments").isObject()
-                            ? objectMapper.convertValue(node.get("arguments"), new TypeReference<Map<String, Object>>() {
-                            })
-                            : Map.of(),
-                    node.path("step").asInt(1));
-            case "tool_result" -> handler.onToolResult(
-                    node.path("callId").asText(""),
-                    node.path("toolName").asText(""),
-                    node.path("displayName").asText(""),
-                    node.path("success").asBoolean(false),
-                    node.path("durationMs").asInt(0),
-                    node.path("summary").asText(""),
-                    node.path("step").asInt(1));
-            case "delta" -> {
-                String deltaText = node.has("text") ? node.path("text").asText("") : node.path("content").asText("");
-                handler.onDelta(deltaText);
-            }
-            case "message" -> {
-                String messageText = node.has("content") ? node.path("content").asText("") : node.path("text").asText("");
-                handler.onDelta(messageText);
-            }
-            case "done" -> {
-                List<ToolTraceItem> toolTrace = node.has("toolTrace") && node.get("toolTrace").isArray()
-                        ? objectMapper.convertValue(node.get("toolTrace"), new TypeReference<List<ToolTraceItem>>() {
-                        })
-                        : List.of();
-                handler.onDone(
-                        node.path("answer").asText(null),
-                        node.path("hasAnswer").asBoolean(false),
-                        toolTrace);
-            }
-            case "error" -> handler.onError(
-                    node.path("code").asInt(ErrorCode.AI_SERVICE_ERROR.getCode()),
-                    node.path("message").asText("AI 服务出错"));
-            default -> log.debug("流式对话出现未知事件类型，已跳过：{}", type);
-        }
+        chatClient.chatStream(request, handler);
     }
 
     /**
