@@ -24,6 +24,12 @@ import com.zest.mindforgeai.client.ai.interview.dto.InterviewGenerateRequest;
 import com.zest.mindforgeai.client.ai.interview.dto.InterviewGenerateResponse;
 import com.zest.mindforgeai.client.ai.interview.dto.InterviewReportRequest;
 import com.zest.mindforgeai.client.ai.interview.dto.InterviewReportResponse;
+import com.zest.mindforgeai.client.ai.job.AiJobClient;
+import com.zest.mindforgeai.client.ai.job.dto.JobParseRequest;
+import com.zest.mindforgeai.client.ai.job.dto.JobParseResponse;
+import com.zest.mindforgeai.client.ai.salary.AiSalaryClient;
+import com.zest.mindforgeai.client.ai.salary.dto.SalaryEstimateRequest;
+import com.zest.mindforgeai.client.ai.salary.dto.SalaryEstimateResponse;
 import com.zest.mindforgeai.common.constant.ErrorCode;
 import com.zest.mindforgeai.common.context.TraceIdHolder;
 import com.zest.mindforgeai.common.exception.BizException;
@@ -119,17 +125,23 @@ public class AiServiceClient {
     private final AiChatClient chatClient;
     private final AiResumeClient resumeClient;
     private final AiInterviewClient interviewClient;
+    private final AiJobClient jobClient;
+    private final AiSalaryClient salaryClient;
 
     public AiServiceClient(AiServiceProperties properties,
                            ObjectMapper objectMapper,
                            AiChatClient chatClient,
                            AiResumeClient resumeClient,
-                           AiInterviewClient interviewClient) {
+                           AiInterviewClient interviewClient,
+                           AiJobClient jobClient,
+                           AiSalaryClient salaryClient) {
         this.properties = properties;
         this.objectMapper = objectMapper;
         this.chatClient = chatClient;
         this.resumeClient = resumeClient;
         this.interviewClient = interviewClient;
+        this.jobClient = jobClient;
+        this.salaryClient = salaryClient;
 
         SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
         factory.setConnectTimeout((int) properties.getConnectTimeout().toMillis());
@@ -229,17 +241,8 @@ public class AiServiceClient {
         return resumeClient.parseResume(request);
     }
 
-    /**
-     * 解析职位 JD：技能 / 经验 / 学历 / 职责。
-     * <p>
-     * 和 {@link #parseResume} 不同，JD 的输入就是 {@code job.raw_content}，
-     * 不需要下载文件，所以参数只有文本。
-     */
-    public JobParseData parseJob(JobParseRequest request) {
-        AiEnvelope<JobParseData> envelope = post(PATH_JOB_PARSE, request,
-                new ParameterizedTypeReference<>() {
-                });
-        return envelope.data();
+    public JobParseResponse parseJob(JobParseRequest request) {
+        return jobClient.parseJob(request);
     }
 
     public ResumeAnalyzeResponse analyzeResume(ResumeAnalyzeRequest request) {
@@ -250,25 +253,8 @@ public class AiServiceClient {
         return resumeClient.matchResume(request);
     }
 
-    /**
-     * 薪酬估算：按城市 / 岗位 / 年限推算 P50 / P75 / P90 参考区间。
-     * <p>
-     * ★ <b>这是估算，不是行情</b>：我们没有真实薪酬样本，模型是按其训练数据里的
-     * 岗位画像在推。所以：
-     * <ul>
-     *   <li>调用方必须把 {@code caveat}（免责声明）落库并返回给前端；</li>
-     *   <li>{@code confidence} 只是模型的看法，<b>不能直接采信</b> ——
-     *       服务端还要按城市 / 岗位 / 年限的常见度再钳一次；</li>
-     *   <li>不要给用户看「样本量」「数据来源」之类我们根本没有的东西。</li>
-     * </ul>
-     *
-     * @throws BizException AI_SERVICE_ERROR / AI_SERVICE_TIMEOUT
-     */
-    public SalaryEstimateData estimateSalary(SalaryEstimateRequest request) {
-        AiEnvelope<SalaryEstimateData> envelope = post(PATH_SALARY_ESTIMATE, request,
-                new ParameterizedTypeReference<>() {
-                });
-        return envelope.data();
+    public SalaryEstimateResponse estimateSalary(SalaryEstimateRequest request) {
+        return salaryClient.estimateSalary(request);
     }
 
     public InterviewGenerateResponse generateQuestions(InterviewGenerateRequest request) {
@@ -546,61 +532,6 @@ public class AiServiceClient {
 
     // ---------- 职位 JD 解析 ----------
 
-    public record JobParseRequest(String userId, String jobId, String text) {
-    }
-
-    @JsonIgnoreProperties(ignoreUnknown = true)
-    public record JobParseData(String summary,
-                               JsonNode structured,
-                               List<Skill> skills,
-                               Boolean truncated) {
-
-        /** 字段名对齐 Python 侧 {@code job._normalize_skills} */
-        @JsonIgnoreProperties(ignoreUnknown = true)
-        public record Skill(String name, String type, String requiredLevel, Boolean required) {
-        }
-    }
-
-    // ---------- 简历-JD 匹配 ----------
-
-    /**
-     * 薪酬估算入参。
-     * <p>
-     * {@code userId} 只用于 Python 侧的用量记账（scene = SALARY_ESTIMATE），
-     * 不参与估算本身。
-     */
-    public record SalaryEstimateRequest(String userId,
-                                        String city,
-                                        String position,
-                                        Integer yearsOfExperience,
-                                        String education,
-                                        String companyType,
-                                        List<String> skills,
-                                        BigDecimal currentAnnualSalary) {
-    }
-
-    /**
-     * 薪酬估算结果（Python 侧输出，camelCase）。
-     * <p>
-     * ★ 金额单位是<b>元</b>，不是 K、也不是万 —— 单位换算交给前端，
-     * 后端存一个明确的数比存「25.5」再靠约定猜单位可靠。
-     * <p>
-     * {@code confidence} 是模型自评，服务端必须再钳一次（见 SalaryEstimateServiceImpl）。
-     */
-    @JsonIgnoreProperties(ignoreUnknown = true)
-    public record SalaryEstimateData(Double monthlyP50,
-                                     Double monthlyP75,
-                                     Double monthlyP90,
-                                     Double annualP50,
-                                     Double annualP75,
-                                     Double annualP90,
-                                     Integer monthsPerYear,
-                                     String confidence,
-                                     List<String> basis,
-                                     List<String> factors) {
-    }
-
-    // ---------- 网页正文提取工具 ----------
     public record UrlExtractRequest(String url) {
     }
 

@@ -1,5 +1,10 @@
 package com.zest.mindforgeai.service.impl;
 
+import com.zest.mindforgeai.client.ai.job.dto.JobParseRequest;
+import com.zest.mindforgeai.client.ai.job.dto.JobParseResponse;
+import com.zest.mindforgeai.client.ai.job.dto.JobParseSkill;
+import com.zest.mindforgeai.client.ai.salary.dto.SalaryEstimateRequest;
+import com.zest.mindforgeai.client.ai.salary.dto.SalaryEstimateResponse;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.toolkit.support.SFunction;
 
@@ -9,8 +14,6 @@ import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.zest.mindforgeai.client.AiServiceClient;
-import com.zest.mindforgeai.client.AiServiceClient.JobParseData;
-import com.zest.mindforgeai.client.AiServiceClient.JobParseRequest;
 import com.zest.mindforgeai.common.constant.AuditConstants;
 import com.zest.mindforgeai.common.constant.AiQuotaScene;
 import com.zest.mindforgeai.common.constant.RecycleResourceType;
@@ -309,7 +312,7 @@ public class JobServiceImpl extends ServiceImpl<JobMapper, Job> implements JobSe
         markParseStatus(id, PARSING, null);
 
         try {
-            JobParseData data = aiServiceClient.parseJob(new JobParseRequest(
+            JobParseResponse data = aiServiceClient.parseJob(new JobParseRequest(
                     String.valueOf(SecurityUtils.getUserId()),
                     String.valueOf(id),
                     job.getRawContent()));
@@ -375,7 +378,7 @@ public class JobServiceImpl extends ServiceImpl<JobMapper, Job> implements JobSe
      * 见 {@code ResumeServiceImpl#persistParsed} 的说明 —— 同一套理由：
      * AI 调用不能包在事务里（会占着连接几十秒），但落库这几步必须原子。
      */
-    private void persistParsed(Long id, JobParseData data) {
+    private void persistParsed(Long id, JobParseResponse data) {
         JsonNode structured = data.structured();
         String structuredJson = structured == null ? null : structured.toString();
 
@@ -403,7 +406,7 @@ public class JobServiceImpl extends ServiceImpl<JobMapper, Job> implements JobSe
             jobSkillMapper.delete(new LambdaQueryWrapper<JobSkill>()
                     .eq(JobSkill::getJobId, id));
 
-            for (JobParseData.Skill skill : nullToEmpty(data.skills())) {
+            for (JobParseSkill skill : nullToEmpty(data.skills())) {
                 if (!StringUtils.hasText(skill.name())) {
                     continue;
                 }

@@ -1,13 +1,16 @@
 package com.zest.mindforgeai.service.impl;
 
+import com.zest.mindforgeai.client.ai.job.dto.JobParseRequest;
+import com.zest.mindforgeai.client.ai.job.dto.JobParseResponse;
+import com.zest.mindforgeai.client.ai.job.dto.JobParseSkill;
+import com.zest.mindforgeai.client.ai.salary.dto.SalaryEstimateRequest;
+import com.zest.mindforgeai.client.ai.salary.dto.SalaryEstimateResponse;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.zest.mindforgeai.client.AiServiceClient;
-import com.zest.mindforgeai.client.AiServiceClient.SalaryEstimateData;
-import com.zest.mindforgeai.client.AiServiceClient.SalaryEstimateRequest;
 import com.zest.mindforgeai.common.constant.AuditConstants;
 import com.zest.mindforgeai.common.constant.AiQuotaScene;
 import com.zest.mindforgeai.common.constant.ErrorCode;
@@ -135,7 +138,7 @@ public class SalaryEstimateServiceImpl
 
         // ② 调模型（不占数据库事务）
         aiQuotaService.consume(AiQuotaScene.SALARY_ESTIMATE, userId);
-        SalaryEstimateData data = aiClient.estimateSalary(buildModelRequest(userId, dto));
+        SalaryEstimateResponse data = aiClient.estimateSalary(buildModelRequest(userId, dto));
 
         // ③ 结果自检与置信度钳制
         double[] monthly = ascendingOrThrow("月薪", data.monthlyP50(), data.monthlyP75(), data.monthlyP90());
@@ -170,7 +173,7 @@ public class SalaryEstimateServiceImpl
     }
 
     private SalaryEstimate buildSalaryEstimateEntity(Long userId, String requestKey, SalaryEstimateDTO dto,
-                                                     SalaryEstimateData data, double[] monthly, double[] annual,
+                                                     SalaryEstimateResponse data, double[] monthly, double[] annual,
                                                      Integer months, String confidence) {
         return new SalaryEstimate()
                 .setUserId(userId)

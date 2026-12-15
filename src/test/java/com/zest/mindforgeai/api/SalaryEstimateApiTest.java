@@ -1,5 +1,10 @@
 package com.zest.mindforgeai.api;
 
+import com.zest.mindforgeai.client.ai.job.dto.JobParseRequest;
+import com.zest.mindforgeai.client.ai.job.dto.JobParseResponse;
+import com.zest.mindforgeai.client.ai.job.dto.JobParseSkill;
+import com.zest.mindforgeai.client.ai.salary.dto.SalaryEstimateRequest;
+import com.zest.mindforgeai.client.ai.salary.dto.SalaryEstimateResponse;
 import com.zest.mindforgeai.client.AiServiceClient;
 import com.zest.mindforgeai.common.constant.ErrorCode;
 import com.zest.mindforgeai.support.AbstractApiTest;
@@ -228,7 +233,7 @@ class SalaryEstimateApiTest extends AbstractApiTest {
     @Test
     @DisplayName("月数超出 12~16 → 置空（多半是模型把月薪年薪搞混了）")
     void absurdMonthsBecomesNull() {
-        when(aiServiceClient.estimateSalary(any())).thenReturn(new AiServiceClient.SalaryEstimateData(
+        when(aiServiceClient.estimateSalary(any())).thenReturn(new SalaryEstimateResponse(
                 25000.0, 32000.0, 42000.0, 350000.0, 448000.0, 588000.0,
                 24, "HIGH", List.of("依据"), List.of()));
 
@@ -239,7 +244,7 @@ class SalaryEstimateApiTest extends AbstractApiTest {
     @Test
     @DisplayName("★ 分位缺一个 → 502 系列错误（不拿别的数硬补）")
     void incompleteRangesFail() {
-        when(aiServiceClient.estimateSalary(any())).thenReturn(new AiServiceClient.SalaryEstimateData(
+        when(aiServiceClient.estimateSalary(any())).thenReturn(new SalaryEstimateResponse(
                 25000.0, null, 42000.0, 350000.0, 448000.0, 588000.0,
                 14, "HIGH", List.of(), List.of()));
 
@@ -331,7 +336,7 @@ class SalaryEstimateApiTest extends AbstractApiTest {
 
     /** 年包按「月薪 × 14」推算，与模型的常见口径一致。 */
     private void stubEstimate(double p50, double p75, double p90, String confidence) {
-        when(aiServiceClient.estimateSalary(any())).thenReturn(new AiServiceClient.SalaryEstimateData(
+        when(aiServiceClient.estimateSalary(any())).thenReturn(new SalaryEstimateResponse(
                 p50, p75, p90, p50 * 14, p75 * 14, p90 * 14, 14, confidence,
                 List.of("一线城市 + 3 年经验"),
                 List.of("掌握 Flink 可上浮")));

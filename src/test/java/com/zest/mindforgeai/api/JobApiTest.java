@@ -1,5 +1,10 @@
 package com.zest.mindforgeai.api;
 
+import com.zest.mindforgeai.client.ai.job.dto.JobParseRequest;
+import com.zest.mindforgeai.client.ai.job.dto.JobParseResponse;
+import com.zest.mindforgeai.client.ai.job.dto.JobParseSkill;
+import com.zest.mindforgeai.client.ai.salary.dto.SalaryEstimateRequest;
+import com.zest.mindforgeai.client.ai.salary.dto.SalaryEstimateResponse;
 import com.zest.mindforgeai.client.AiServiceClient;
 import com.zest.mindforgeai.common.constant.ErrorCode;
 import com.zest.mindforgeai.support.AbstractApiTest;
@@ -50,12 +55,12 @@ class JobApiTest extends AbstractApiTest {
     }
 
     private void stubParse() throws Exception {
-        when(aiServiceClient.parseJob(any())).thenReturn(new AiServiceClient.JobParseData(
+        when(aiServiceClient.parseJob(any())).thenReturn(new JobParseResponse(
                 "高级 Java 后端岗，要求 5 年经验。",
                 objectMapper.readTree("{\"title\":\"高级 Java 后端开发工程师\"}"),
                 List.of(
-                        new AiServiceClient.JobParseData.Skill("Java", "LANGUAGE", "ADVANCED", true),
-                        new AiServiceClient.JobParseData.Skill("Kafka", "TOOL", "MEDIUM", true)),
+                        new JobParseSkill("Java", "LANGUAGE", "ADVANCED", true),
+                        new JobParseSkill("Kafka", "TOOL", "MEDIUM", true)),
                 false));
     }
 
