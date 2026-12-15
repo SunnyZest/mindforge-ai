@@ -12,6 +12,7 @@ import java.io.IOException;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.Map;
 
@@ -37,6 +38,9 @@ class AvatarApiTest extends AbstractApiTest {
     /** 1x1 透明 PNG，真实文件头；头像上传现在会校验 magic bytes，不能用随便的字节。 */
     private static final byte[] FAKE_PNG = Base64.getDecoder().decode(
             "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=");
+
+    /** 第二张合法 PNG：内容不同，用于验证换头像后 URL 变化。 */
+    private static final byte[] FAKE_PNG_2 = Arrays.copyOf(FAKE_PNG, FAKE_PNG.length + 1);
 
     private ApiResult uploadAvatar(String token, String filename, byte[] content) {
         return upload("/app/user/avatar", token, "file", filename, content, "image/png");
@@ -130,7 +134,7 @@ class AvatarApiTest extends AbstractApiTest {
     void replacingAvatarChangesUrl() {
         String token = loginAsUser();
         String first = uploadAvatar(token, "一.png", FAKE_PNG).assertSuccess().str("avatarUrl");
-        String second = uploadAvatar(token, "二.png", "another-png".getBytes(StandardCharsets.UTF_8))
+        String second = uploadAvatar(token, "二.png", FAKE_PNG_2)
                 .assertSuccess().str("avatarUrl");
 
         assertThat(second).isNotEqualTo(first);
@@ -144,7 +148,7 @@ class AvatarApiTest extends AbstractApiTest {
         String first = uploadAvatar(token, "一.png", FAKE_PNG).assertSuccess().str("avatarUrl");
         long firstFileId = Long.parseLong(first.substring("/api/app/avatars/".length()));
 
-        String second = uploadAvatar(token, "二.png", "another-png".getBytes(StandardCharsets.UTF_8))
+        String second = uploadAvatar(token, "二.png", FAKE_PNG_2)
                 .assertSuccess().str("avatarUrl");
         long secondFileId = Long.parseLong(second.substring("/api/app/avatars/".length()));
 
