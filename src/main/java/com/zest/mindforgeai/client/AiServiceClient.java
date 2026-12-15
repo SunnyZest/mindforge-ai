@@ -17,6 +17,13 @@ import com.zest.mindforgeai.client.ai.resume.dto.ResumeMatchRequest;
 import com.zest.mindforgeai.client.ai.resume.dto.ResumeMatchResponse;
 import com.zest.mindforgeai.client.ai.resume.dto.ResumeParseRequest;
 import com.zest.mindforgeai.client.ai.resume.dto.ResumeParseResponse;
+import com.zest.mindforgeai.client.ai.interview.AiInterviewClient;
+import com.zest.mindforgeai.client.ai.interview.dto.InterviewAnalyzeRequest;
+import com.zest.mindforgeai.client.ai.interview.dto.InterviewAnalyzeResponse;
+import com.zest.mindforgeai.client.ai.interview.dto.InterviewGenerateRequest;
+import com.zest.mindforgeai.client.ai.interview.dto.InterviewGenerateResponse;
+import com.zest.mindforgeai.client.ai.interview.dto.InterviewReportRequest;
+import com.zest.mindforgeai.client.ai.interview.dto.InterviewReportResponse;
 import com.zest.mindforgeai.common.constant.ErrorCode;
 import com.zest.mindforgeai.common.context.TraceIdHolder;
 import com.zest.mindforgeai.common.exception.BizException;
@@ -49,7 +56,6 @@ import java.util.Map;
 import java.util.function.Supplier;
 
 import static com.zest.mindforgeai.client.ai.AiServiceConstants.*;
-import static com.zest.mindforgeai.client.ai.dto.interview.InterviewDtos.*;
 
 /**
  * 调 Python AI 服务（Java → Python 方向）。
@@ -112,15 +118,18 @@ public class AiServiceClient {
     private final ObjectMapper objectMapper;
     private final AiChatClient chatClient;
     private final AiResumeClient resumeClient;
+    private final AiInterviewClient interviewClient;
 
     public AiServiceClient(AiServiceProperties properties,
                            ObjectMapper objectMapper,
                            AiChatClient chatClient,
-                           AiResumeClient resumeClient) {
+                           AiResumeClient resumeClient,
+                           AiInterviewClient interviewClient) {
         this.properties = properties;
         this.objectMapper = objectMapper;
         this.chatClient = chatClient;
         this.resumeClient = resumeClient;
+        this.interviewClient = interviewClient;
 
         SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
         factory.setConnectTimeout((int) properties.getConnectTimeout().toMillis());
@@ -262,51 +271,16 @@ public class AiServiceClient {
         return envelope.data();
     }
 
-    /**
-     * 面试出题：根据简历和 JD 一次性出完全部题目。
-     * <p>
-     * ⚠️ 每题都带 {@code expectedPoints}（参考答案要点），调用方必须把它存进
-     * {@code interview_question.expected_points} —— 后面评分时再带回来。
-     * 没有这个参照物，模型对同一份回答的打分会飘（这次 70 下次 85）。
-     *
-     * @throws BizException AI_SERVICE_ERROR / AI_SERVICE_TIMEOUT
-     */
-    public InterviewGenerateData generateQuestions(InterviewGenerateRequest request) {
-        AiEnvelope<InterviewGenerateData> envelope = post(PATH_INTERVIEW_GENERATE, request,
-                new ParameterizedTypeReference<>() {
-                });
-        return envelope.data();
+    public InterviewGenerateResponse generateQuestions(InterviewGenerateRequest request) {
+        return interviewClient.generateQuestions(request);
     }
 
-    /**
-     * 给单道题的回答打分并分析。
-     * <p>
-     * ⚠️ {@code answer} 允许传空串 —— 跳过一道题是正常行为，
-     * Python 侧会给低分而不是报错。报错的话用户跳过一题整场面试就卡住了。
-     *
-     * @throws BizException AI_SERVICE_ERROR / AI_SERVICE_TIMEOUT
-     */
-    public InterviewAnalyzeData analyzeAnswer(InterviewAnalyzeRequest request) {
-        AiEnvelope<InterviewAnalyzeData> envelope = post(PATH_INTERVIEW_ANALYZE, request,
-                new ParameterizedTypeReference<>() {
-                });
-        return envelope.data();
+    public InterviewAnalyzeResponse analyzeAnswer(InterviewAnalyzeRequest request) {
+        return interviewClient.analyzeAnswer(request);
     }
 
-    /**
-     * 生成整场面试的复盘报告。
-     * <p>
-     * ⚠️ 必须把逐题得分和逐题分析一起带上（{@link InterviewReportRequest#items()}）——
-     * 报告要求「四个分数和逐题得分对得上」，不给逐题分模型只能瞎给，
-     * 用户会发现「每题都 80 综合却给 60」而不再信任报告。
-     *
-     * @throws BizException AI_SERVICE_ERROR / AI_SERVICE_TIMEOUT
-     */
-    public InterviewReportData buildReport(InterviewReportRequest request) {
-        AiEnvelope<InterviewReportData> envelope = post(PATH_INTERVIEW_REPORT, request,
-                new ParameterizedTypeReference<>() {
-                });
-        return envelope.data();
+    public InterviewReportResponse buildReport(InterviewReportRequest request) {
+        return interviewClient.buildReport(request);
     }
 
     /**

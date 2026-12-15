@@ -1,6 +1,15 @@
 package com.zest.mindforgeai.api;
 
-import com.zest.mindforgeai.client.ai.dto.interview.InterviewDtos;
+import com.zest.mindforgeai.client.ai.interview.dto.InterviewAnalyzeRequest;
+import com.zest.mindforgeai.client.ai.interview.dto.InterviewAnalyzeResponse;
+import com.zest.mindforgeai.client.ai.interview.dto.InterviewCommunication;
+import com.zest.mindforgeai.client.ai.interview.dto.InterviewGenerateRequest;
+import com.zest.mindforgeai.client.ai.interview.dto.InterviewGenerateResponse;
+import com.zest.mindforgeai.client.ai.interview.dto.InterviewGeneratedQuestion;
+import com.zest.mindforgeai.client.ai.interview.dto.InterviewReportItem;
+import com.zest.mindforgeai.client.ai.interview.dto.InterviewReportRequest;
+import com.zest.mindforgeai.client.ai.interview.dto.InterviewReportResponse;
+import com.zest.mindforgeai.client.ai.interview.dto.InterviewTechnical;
 import com.zest.mindforgeai.client.AiServiceClient;
 import com.zest.mindforgeai.common.constant.ErrorCode;
 import com.zest.mindforgeai.support.AbstractApiTest;
@@ -62,25 +71,25 @@ class InterviewApiTest extends AbstractApiTest {
     /** 出题：mock 掉 AI，返回 3 道题。 */
     private void stubGenerate() {
         when(aiServiceClient.generateQuestions(any())).thenReturn(
-                new InterviewDtos.InterviewGenerateData(List.of(
-                        new InterviewDtos.InterviewGenerateData.Question(
+                new InterviewGenerateResponse(List.of(
+                        new InterviewGeneratedQuestion(
                                 1, "TECHNICAL", "讲讲 JVM 的内存模型和你做过的调优。",
                                 List.of("堆与栈", "GC 算法", "一次真实案例"), "HARD"),
-                        new InterviewDtos.InterviewGenerateData.Question(
+                        new InterviewGeneratedQuestion(
                                 2, "TECHNICAL", "缓存与数据库的一致性怎么保证？",
                                 List.of("双写一致", "延迟双删", "最终一致"), "MEDIUM"),
-                        new InterviewDtos.InterviewGenerateData.Question(
+                        new InterviewGeneratedQuestion(
                                 3, "TECHNICAL", "线上 CPU 飙高你怎么排查？",
                                 List.of("top", "jstack", "定位到具体线程"), "MEDIUM"))));
     }
 
     private void stubAnalyzeAnswer() {
         when(aiServiceClient.analyzeAnswer(any())).thenReturn(
-                new InterviewDtos.InterviewAnalyzeData(
+                new InterviewAnalyzeResponse(
                         70.0,
-                        new InterviewDtos.InterviewAnalyzeData.Technical(
+                        new InterviewTechnical(
                                 65.0, List.of("概念清楚"), List.of("缺少真实案例")),
-                        new InterviewDtos.InterviewAnalyzeData.Communication(
+                        new InterviewCommunication(
                                 80.0, List.of("有点绕")),
                         List.of("GC 调优"),
                         "方向对，但没有落到自己做过的具体事情上。",
@@ -89,7 +98,7 @@ class InterviewApiTest extends AbstractApiTest {
 
     private void stubReport() {
         when(aiServiceClient.buildReport(any())).thenReturn(
-                new InterviewDtos.InterviewReportData(
+                new InterviewReportResponse(
                         9.9, 7.7, 18.0, 8.0,
                         6.5, 8.8,
                         List.of("表达有条理"),

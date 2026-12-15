@@ -1,6 +1,15 @@
 package com.zest.mindforgeai.service.impl;
 
-import com.zest.mindforgeai.client.ai.dto.interview.InterviewDtos;
+import com.zest.mindforgeai.client.ai.interview.dto.InterviewAnalyzeRequest;
+import com.zest.mindforgeai.client.ai.interview.dto.InterviewAnalyzeResponse;
+import com.zest.mindforgeai.client.ai.interview.dto.InterviewCommunication;
+import com.zest.mindforgeai.client.ai.interview.dto.InterviewGenerateRequest;
+import com.zest.mindforgeai.client.ai.interview.dto.InterviewGenerateResponse;
+import com.zest.mindforgeai.client.ai.interview.dto.InterviewGeneratedQuestion;
+import com.zest.mindforgeai.client.ai.interview.dto.InterviewReportItem;
+import com.zest.mindforgeai.client.ai.interview.dto.InterviewReportRequest;
+import com.zest.mindforgeai.client.ai.interview.dto.InterviewReportResponse;
+import com.zest.mindforgeai.client.ai.interview.dto.InterviewTechnical;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.toolkit.support.SFunction;
 
@@ -11,12 +20,6 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.zest.mindforgeai.client.AiServiceClient;
-import com.zest.mindforgeai.client.ai.dto.interview.InterviewDtos.InterviewAnalyzeData;
-import com.zest.mindforgeai.client.ai.dto.interview.InterviewDtos.InterviewAnalyzeRequest;
-import com.zest.mindforgeai.client.ai.dto.interview.InterviewDtos.InterviewGenerateData;
-import com.zest.mindforgeai.client.ai.dto.interview.InterviewDtos.InterviewGenerateRequest;
-import com.zest.mindforgeai.client.ai.dto.interview.InterviewDtos.InterviewReportData;
-import com.zest.mindforgeai.client.ai.dto.interview.InterviewDtos.InterviewReportRequest;
 import com.zest.mindforgeai.common.constant.AuditConstants;
 import com.zest.mindforgeai.common.constant.AiQuotaScene;
 import com.zest.mindforgeai.common.query.SortSupport;
@@ -260,7 +263,7 @@ public class InterviewServiceImpl extends ServiceImpl<InterviewMapper, Interview
             String resumeText = resolveResumeTextForGenerate(id, interview.getResumeId());
             JobContext jobContext = resolveJobContextForGenerate(id, interview.getJobId(), interview.getTitle(), resumeText);
 
-            List<InterviewGenerateData.Question> questions = invokeAiQuestionGeneration(interview, resumeText, jobContext.text());
+            List<InterviewGeneratedQuestion> questions = invokeAiQuestionGeneration(interview, resumeText, jobContext.text());
             saveGeneratedQuestions(id, interview, jobContext.title(), questions);
 
             return getDetail(id);
@@ -329,12 +332,12 @@ public class InterviewServiceImpl extends ServiceImpl<InterviewMapper, Interview
         return new JobContext(jobText, jobTitle);
     }
 
-    private List<InterviewGenerateData.Question> invokeAiQuestionGeneration(Interview interview,
+    private List<InterviewGeneratedQuestion> invokeAiQuestionGeneration(Interview interview,
                                                                              String resumeText,
                                                                              String jobText) {
         String systemKbIds = knowledgeBaseService.resolveDualTrackKbIds(null);
         aiQuotaService.consume(AiQuotaScene.INTERVIEW_GENERATE, interview.getUserId());
-        InterviewGenerateData data = aiServiceClient.generateQuestions(new InterviewGenerateRequest(
+        InterviewGenerateResponse data = aiServiceClient.generateQuestions(new InterviewGenerateRequest(
                 String.valueOf(interview.getUserId()),
                 String.valueOf(interview.getId()),
                 interview.getInterviewType(),
@@ -344,7 +347,7 @@ public class InterviewServiceImpl extends ServiceImpl<InterviewMapper, Interview
                 jobText,
                 systemKbIds));
 
-        List<InterviewGenerateData.Question> questions =
+        List<InterviewGeneratedQuestion> questions =
                 data.questions() == null ? List.of() : data.questions();
 
         // Python 侧正常不会返回空（它自己会兜底），真返回了说明模型抽风。
@@ -358,7 +361,7 @@ public class InterviewServiceImpl extends ServiceImpl<InterviewMapper, Interview
 
     private void saveGeneratedQuestions(Long interviewId, Interview interview,
                                         String jobTitle,
-                                        List<InterviewGenerateData.Question> questions) {
+                                        List<InterviewGeneratedQuestion> questions) {
         int saved = persistQuestions(interviewId, questions);
         log.info("[method=generate] 面试出题 interviewId={} 实际 {} 道（计划 {} 道）岗位={}",
                 interviewId, saved, interview.getQuestionCount(), jobTitle);
@@ -406,7 +409,7 @@ public class InterviewServiceImpl extends ServiceImpl<InterviewMapper, Interview
         InterviewQuestion question = requireInterviewQuestion(id, dto.getQuestionId());
         String answer = dto.getAnswer() == null ? "" : dto.getAnswer();
 
-        InterviewAnalyzeData data = invokeAiAnswerAnalysis(id, interview, question, answer);
+        InterviewAnalyzeResponse data = invokeAiAnswerAnalysis(id, interview, question, answer);
         saveAnswer(question.getId(), answer, data);
 
         return buildAnswerResultVO(id, interview.getUserId(), question, answer, data);
@@ -430,7 +433,7 @@ public class InterviewServiceImpl extends ServiceImpl<InterviewMapper, Interview
         return question;
     }
 
-    private InterviewAnalyzeData invokeAiAnswerAnalysis(Long interviewId, Interview interview,
+    private InterviewAnalyzeResponse invokeAiAnswerAnalysis(Long interviewId, Interview interview,
                                                         InterviewQuestion question, String answer) {
         aiQuotaService.consume(AiQuotaScene.INTERVIEW_ANSWER, interview.getUserId());
         return aiServiceClient.analyzeAnswer(new InterviewAnalyzeRequest(
@@ -445,7 +448,7 @@ public class InterviewServiceImpl extends ServiceImpl<InterviewMapper, Interview
     private InterviewAnswerResultVO buildAnswerResultVO(Long interviewId, Long userId,
                                                         InterviewQuestion question,
                                                         String answer,
-                                                        InterviewAnalyzeData data) {
+                                                        InterviewAnalyzeResponse data) {
         List<InterviewQuestion> all = listQuestions(interviewId);
         InterviewQuestion next = all.stream()
                 .filter(q -> q.getAnsweredAt() == null)
@@ -482,11 +485,11 @@ public class InterviewServiceImpl extends ServiceImpl<InterviewMapper, Interview
         }
         try {
             List<InterviewQuestion> questions = validateInterviewQuestionsForFinish(id);
-            List<InterviewReportRequest.ReportItem> items = buildReportItems(questions);
+            List<InterviewReportItem> items = buildReportItems(questions);
             String jobTitle = resolveJobTitleForFinish(id, interview.getJobId());
 
             aiQuotaService.consume(AiQuotaScene.INTERVIEW_REPORT, interview.getUserId());
-            InterviewReportData data = aiServiceClient.buildReport(new InterviewReportRequest(
+            InterviewReportResponse data = aiServiceClient.buildReport(new InterviewReportRequest(
                     String.valueOf(interview.getUserId()),
                     String.valueOf(id),
                     interview.getInterviewType(),
@@ -521,9 +524,9 @@ public class InterviewServiceImpl extends ServiceImpl<InterviewMapper, Interview
         return questions;
     }
 
-    private List<InterviewReportRequest.ReportItem> buildReportItems(List<InterviewQuestion> questions) {
+    private List<InterviewReportItem> buildReportItems(List<InterviewQuestion> questions) {
         return questions.stream()
-                .map(q -> new InterviewReportRequest.ReportItem(
+                .map(q -> new InterviewReportItem(
                         q.getQuestionNo(),
                         q.getQuestion(),
                         q.getUserAnswer(),
@@ -713,7 +716,7 @@ public class InterviewServiceImpl extends ServiceImpl<InterviewMapper, Interview
         }
 
         aiQuotaService.consume(AiQuotaScene.INTERVIEW_ANSWER, interview.getUserId());
-        InterviewAnalyzeData data = aiServiceClient.analyzeAnswer(new InterviewAnalyzeRequest(
+        InterviewAnalyzeResponse data = aiServiceClient.analyzeAnswer(new InterviewAnalyzeRequest(
                 String.valueOf(interview.getUserId()),
                 String.valueOf(interview.getId()),
                 question.getQuestion(),
@@ -799,14 +802,14 @@ public class InterviewServiceImpl extends ServiceImpl<InterviewMapper, Interview
      *
      * @return 实际落库的题数（题干为空的条目会被丢掉）
      */
-    private int persistQuestions(Long interviewId, List<InterviewGenerateData.Question> questions) {
+    private int persistQuestions(Long interviewId, List<InterviewGeneratedQuestion> questions) {
         int[] saved = new int[1];
 
         transactionTemplate.executeWithoutResult(tx -> {
             questionMapper.delete(new LambdaQueryWrapper<InterviewQuestion>()
                     .eq(InterviewQuestion::getInterviewId, interviewId));
 
-            for (InterviewGenerateData.Question src : questions) {
+            for (InterviewGeneratedQuestion src : questions) {
                 if (!StringUtils.hasText(src.question())) {
                     continue;       // 没有题干的条目直接丢
                 }
@@ -832,7 +835,7 @@ public class InterviewServiceImpl extends ServiceImpl<InterviewMapper, Interview
     }
 
     /** 落单题的回答 + 分析 + 分数（一个事务，虽然只有一条 UPDATE） */
-    private void saveAnswer(Long questionId, String answer, InterviewAnalyzeData data) {
+    private void saveAnswer(Long questionId, String answer, InterviewAnalyzeResponse data) {
         transactionTemplate.executeWithoutResult(tx ->
                 questionMapper.update(null, new LambdaUpdateWrapper<InterviewQuestion>()
                         .eq(InterviewQuestion::getId, questionId)
@@ -849,7 +852,7 @@ public class InterviewServiceImpl extends ServiceImpl<InterviewMapper, Interview
      * ⚠️ 先删后插：一场面试只有一份报告（表上有 {@code uk_report_interview}），
      * 重复调 finish 时是「重新生成并覆盖」，直接 insert 会撞唯一键。
      */
-    private void persistReport(Long interviewId, InterviewReportData data) {
+    private void persistReport(Long interviewId, InterviewReportResponse data) {
         transactionTemplate.executeWithoutResult(tx -> {
             reportMapper.delete(new LambdaQueryWrapper<InterviewReport>()
                     .eq(InterviewReport::getInterviewId, interviewId));
@@ -1013,7 +1016,7 @@ public class InterviewServiceImpl extends ServiceImpl<InterviewMapper, Interview
     }
 
     /** AI 返回的分析 → VO */
-    private InterviewAnalysisVO toAnalysisVO(InterviewAnalyzeData data) {
+    private InterviewAnalysisVO toAnalysisVO(InterviewAnalyzeResponse data) {
         InterviewAnalysisVO vo = new InterviewAnalysisVO();
         vo.setScore(data.score());
 
