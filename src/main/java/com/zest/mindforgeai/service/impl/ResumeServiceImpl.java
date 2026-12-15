@@ -1,6 +1,14 @@
 package com.zest.mindforgeai.service.impl;
 
-import com.zest.mindforgeai.client.ai.dto.resume.ResumeDtos;
+import com.zest.mindforgeai.client.ai.resume.dto.ResumeAnalyzeItem;
+import com.zest.mindforgeai.client.ai.resume.dto.ResumeAnalyzeRequest;
+import com.zest.mindforgeai.client.ai.resume.dto.ResumeAnalyzeResponse;
+import com.zest.mindforgeai.client.ai.resume.dto.ResumeMatchItem;
+import com.zest.mindforgeai.client.ai.resume.dto.ResumeMatchRequest;
+import com.zest.mindforgeai.client.ai.resume.dto.ResumeMatchResponse;
+import com.zest.mindforgeai.client.ai.resume.dto.ResumeParseRequest;
+import com.zest.mindforgeai.client.ai.resume.dto.ResumeParseResponse;
+import com.zest.mindforgeai.client.ai.resume.dto.ResumeParseSkill;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.toolkit.support.SFunction;
 
@@ -10,10 +18,6 @@ import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.zest.mindforgeai.client.AiServiceClient;
-import com.zest.mindforgeai.client.ai.dto.resume.ResumeDtos.ResumeAnalyzeData;
-import com.zest.mindforgeai.client.ai.dto.resume.ResumeDtos.ResumeAnalyzeRequest;
-import com.zest.mindforgeai.client.ai.dto.resume.ResumeDtos.ResumeParseData;
-import com.zest.mindforgeai.client.ai.dto.resume.ResumeDtos.ResumeParseRequest;
 import com.zest.mindforgeai.common.constant.AiQuotaScene;
 import com.zest.mindforgeai.common.constant.AuditConstants;
 import com.zest.mindforgeai.common.query.SortSupport;
@@ -284,7 +288,7 @@ public class ResumeServiceImpl extends ServiceImpl<ResumeMapper, Resume> impleme
         }
 
         aiQuotaService.consume(AiQuotaScene.RESUME_OPTIMIZE, SecurityUtils.getUserId());
-        ResumeAnalyzeData data = aiServiceClient.analyzeResume(new ResumeAnalyzeRequest(
+        ResumeAnalyzeResponse data = aiServiceClient.analyzeResume(new ResumeAnalyzeRequest(
                 String.valueOf(SecurityUtils.getUserId()),
                 String.valueOf(id),
                 resume.getRawContent(),
@@ -369,7 +373,7 @@ public class ResumeServiceImpl extends ServiceImpl<ResumeMapper, Resume> impleme
         markParseStatus(id, PARSING, null);
 
         try {
-            ResumeParseData data = executeAiParse(id, parsable.file(), parsable.fileType(), resume.getTargetPosition());
+            ResumeParseResponse data = executeAiParse(id, parsable.file(), parsable.fileType(), resume.getTargetPosition());
             persistParsed(id, data);
 
             log.info("[method=parse] 简历解析成功 resumeId={} 技能={} 项 文本截断={}",
@@ -412,7 +416,7 @@ public class ResumeServiceImpl extends ServiceImpl<ResumeMapper, Resume> impleme
         return new ParsableFile(file, fileType);
     }
 
-    private ResumeParseData executeAiParse(Long resumeId, SysFile file, String fileType, String targetPosition) {
+    private ResumeParseResponse executeAiParse(Long resumeId, SysFile file, String fileType, String targetPosition) {
         return aiServiceClient.parseResume(new ResumeParseRequest(
                 String.valueOf(SecurityUtils.getUserId()),
                 String.valueOf(resumeId),
@@ -566,7 +570,7 @@ public class ResumeServiceImpl extends ServiceImpl<ResumeMapper, Resume> impleme
      *       不走 Spring 代理、不生效，所以这里显式用 TransactionTemplate</li>
      * </ul>
      */
-    private void persistParsed(Long id, ResumeParseData data) {
+    private void persistParsed(Long id, ResumeParseResponse data) {
         String structuredJson = data.structured() == null ? null : data.structured().toString();
 
         transactionTemplate.executeWithoutResult(tx -> {
@@ -587,7 +591,7 @@ public class ResumeServiceImpl extends ServiceImpl<ResumeMapper, Resume> impleme
             resumeSkillMapper.delete(new LambdaQueryWrapper<ResumeSkill>()
                     .eq(ResumeSkill::getResumeId, id));
 
-            for (ResumeParseData.Skill skill : nullToEmpty(data.skills())) {
+            for (ResumeParseSkill skill : nullToEmpty(data.skills())) {
                 if (!StringUtils.hasText(skill.name())) {
                     continue;
                 }
@@ -697,7 +701,7 @@ public class ResumeServiceImpl extends ServiceImpl<ResumeMapper, Resume> impleme
     }
 
     /** AI 返回的报文 → 对外 VO */
-    private ResumeOptimizeVO toOptimizeVO(Long resumeId, ResumeAnalyzeData data) {
+    private ResumeOptimizeVO toOptimizeVO(Long resumeId, ResumeAnalyzeResponse data) {
         List<ResumeOptimizeVO.OptimizeItem> items = nullToEmpty(data.items()).stream()
                 .map(src -> {
                     boolean needsFact = Boolean.TRUE.equals(src.needsFact());

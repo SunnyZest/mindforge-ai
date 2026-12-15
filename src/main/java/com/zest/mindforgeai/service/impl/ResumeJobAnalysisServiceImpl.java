@@ -1,13 +1,19 @@
 package com.zest.mindforgeai.service.impl;
 
-import com.zest.mindforgeai.client.ai.dto.resume.ResumeDtos;
+import com.zest.mindforgeai.client.ai.resume.dto.ResumeAnalyzeItem;
+import com.zest.mindforgeai.client.ai.resume.dto.ResumeAnalyzeRequest;
+import com.zest.mindforgeai.client.ai.resume.dto.ResumeAnalyzeResponse;
+import com.zest.mindforgeai.client.ai.resume.dto.ResumeMatchItem;
+import com.zest.mindforgeai.client.ai.resume.dto.ResumeMatchRequest;
+import com.zest.mindforgeai.client.ai.resume.dto.ResumeMatchResponse;
+import com.zest.mindforgeai.client.ai.resume.dto.ResumeParseRequest;
+import com.zest.mindforgeai.client.ai.resume.dto.ResumeParseResponse;
+import com.zest.mindforgeai.client.ai.resume.dto.ResumeParseSkill;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.zest.mindforgeai.client.AiServiceClient;
-import com.zest.mindforgeai.client.ai.dto.resume.ResumeDtos.ResumeMatchData;
-import com.zest.mindforgeai.client.ai.dto.resume.ResumeDtos.ResumeMatchRequest;
 import com.zest.mindforgeai.common.constant.AuditConstants;
 import com.zest.mindforgeai.common.constant.AiQuotaScene;
 import com.zest.mindforgeai.common.constant.ErrorCode;
@@ -94,7 +100,7 @@ public class ResumeJobAnalysisServiceImpl
 
         // ③ 调 AI —— 这一步不占数据库事务
         aiQuotaService.consume(AiQuotaScene.RESUME_MATCH, SecurityUtils.getUserId());
-        ResumeMatchData data = aiClient.matchResume(new ResumeMatchRequest(
+        ResumeMatchResponse data = aiClient.matchResume(new ResumeMatchRequest(
                 String.valueOf(SecurityUtils.getUserId()),
                 String.valueOf(resumeId),
                 String.valueOf(jobId),
@@ -143,7 +149,7 @@ public class ResumeJobAnalysisServiceImpl
      * 所以这个约束是代码保证的 —— 直接 insert 会攒出一堆历史记录，
      * 而表里除了 {@code created_at} 没有任何字段能区分「哪条是当前的」。
      */
-    private ResumeJobAnalysis persist(Long resumeId, Long jobId, ResumeMatchData data) {
+    private ResumeJobAnalysis persist(Long resumeId, Long jobId, ResumeMatchResponse data) {
         Long userId = SecurityUtils.getUserId();
 
         ResumeJobAnalysis entity = new ResumeJobAnalysis()
@@ -193,12 +199,12 @@ public class ResumeJobAnalysisServiceImpl
     }
 
     /** 日志用：五类各几条，一眼看出这次结论的分布 */
-    private String verdictSummary(List<ResumeMatchData.MatchItem> items) {
+    private String verdictSummary(List<ResumeMatchItem> items) {
         if (items == null || items.isEmpty()) {
             return "无";
         }
         Map<String, Integer> counts = new java.util.LinkedHashMap<>();
-        for (ResumeMatchData.MatchItem item : items) {
+        for (ResumeMatchItem item : items) {
             counts.merge(StringUtils.hasText(item.verdict()) ? item.verdict() : "UNKNOWN",
                     1, Integer::sum);
         }

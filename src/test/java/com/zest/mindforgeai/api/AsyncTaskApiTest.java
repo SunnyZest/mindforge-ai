@@ -1,6 +1,14 @@
 package com.zest.mindforgeai.api;
 
-import com.zest.mindforgeai.client.ai.dto.resume.ResumeDtos;
+import com.zest.mindforgeai.client.ai.resume.dto.ResumeAnalyzeItem;
+import com.zest.mindforgeai.client.ai.resume.dto.ResumeAnalyzeRequest;
+import com.zest.mindforgeai.client.ai.resume.dto.ResumeAnalyzeResponse;
+import com.zest.mindforgeai.client.ai.resume.dto.ResumeMatchItem;
+import com.zest.mindforgeai.client.ai.resume.dto.ResumeMatchRequest;
+import com.zest.mindforgeai.client.ai.resume.dto.ResumeMatchResponse;
+import com.zest.mindforgeai.client.ai.resume.dto.ResumeParseRequest;
+import com.zest.mindforgeai.client.ai.resume.dto.ResumeParseResponse;
+import com.zest.mindforgeai.client.ai.resume.dto.ResumeParseSkill;
 import com.zest.mindforgeai.client.AiServiceClient;
 import com.zest.mindforgeai.common.constant.AsyncTaskStatus;
 import com.zest.mindforgeai.common.constant.AsyncTaskType;
@@ -54,7 +62,7 @@ class AsyncTaskApiTest extends AbstractApiTest {
         jdbc.update("UPDATE resume SET raw_content = ?, parse_status = 'SUCCESS' WHERE id = ?",
                 SAMPLE_RESUME, resumeId);
 
-        when(aiServiceClient.analyzeResume(any())).thenReturn(new ResumeDtos.ResumeAnalyzeData(
+        when(aiServiceClient.analyzeResume(any())).thenReturn(new ResumeAnalyzeResponse(
                 92.0,
                 "技术背景扎实，建议补充架构设计量化指标",
                 List.of("技术栈匹配度高"),

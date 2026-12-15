@@ -10,6 +10,13 @@ import com.zest.mindforgeai.client.ai.chat.dto.ChatRequest;
 import com.zest.mindforgeai.client.ai.chat.dto.ChatResponse;
 import com.zest.mindforgeai.client.ai.chat.dto.SearchRequest;
 import com.zest.mindforgeai.client.ai.chat.dto.SearchResponse;
+import com.zest.mindforgeai.client.ai.resume.AiResumeClient;
+import com.zest.mindforgeai.client.ai.resume.dto.ResumeAnalyzeRequest;
+import com.zest.mindforgeai.client.ai.resume.dto.ResumeAnalyzeResponse;
+import com.zest.mindforgeai.client.ai.resume.dto.ResumeMatchRequest;
+import com.zest.mindforgeai.client.ai.resume.dto.ResumeMatchResponse;
+import com.zest.mindforgeai.client.ai.resume.dto.ResumeParseRequest;
+import com.zest.mindforgeai.client.ai.resume.dto.ResumeParseResponse;
 import com.zest.mindforgeai.common.constant.ErrorCode;
 import com.zest.mindforgeai.common.context.TraceIdHolder;
 import com.zest.mindforgeai.common.exception.BizException;
@@ -43,7 +50,6 @@ import java.util.function.Supplier;
 
 import static com.zest.mindforgeai.client.ai.AiServiceConstants.*;
 import static com.zest.mindforgeai.client.ai.dto.interview.InterviewDtos.*;
-import static com.zest.mindforgeai.client.ai.dto.resume.ResumeDtos.*;
 
 /**
  * 调 Python AI 服务（Java → Python 方向）。
@@ -105,13 +111,16 @@ public class AiServiceClient {
 
     private final ObjectMapper objectMapper;
     private final AiChatClient chatClient;
+    private final AiResumeClient resumeClient;
 
     public AiServiceClient(AiServiceProperties properties,
                            ObjectMapper objectMapper,
-                           AiChatClient chatClient) {
+                           AiChatClient chatClient,
+                           AiResumeClient resumeClient) {
         this.properties = properties;
         this.objectMapper = objectMapper;
         this.chatClient = chatClient;
+        this.resumeClient = resumeClient;
 
         SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
         factory.setConnectTimeout((int) properties.getConnectTimeout().toMillis());
@@ -207,24 +216,8 @@ public class AiServiceClient {
         chatClient.chatStream(request, handler);
     }
 
-    /**
-     * 解析简历：Python 侧下载文件 → 提取文本 → 模型结构化成 JSON。
-     * <p>
-     * 文本提取（PDF / DOCX 解析）只有 Python 侧会做，Java 没有解析器 ——
-     * 所以提取出来的原文（{@code rawText}）会回传，由 Java 存进 {@code resume.raw_content}，
-     * 供后续匹配 / 优化复用，避免每次重新下载解析。
-     * <p>
-     * ⚠️ <b>同步接口，一次调用可能几十秒</b>（下载 + 提取 + 模型生成）。
-     * 读超时按最慢的接口配（默认 120 秒），配短了会大面积超时。
-     *
-     * @throws BizException AI_SERVICE_ERROR / AI_SERVICE_TIMEOUT，
-     *                      或由 Python 侧错误码翻译而来（如 42201 文件读不了）
-     */
-    public ResumeParseData parseResume(ResumeParseRequest request) {
-        AiEnvelope<ResumeParseData> envelope = post(PATH_RESUME_PARSE, request,
-                new ParameterizedTypeReference<>() {
-                });
-        return envelope.data();
+    public ResumeParseResponse parseResume(ResumeParseRequest request) {
+        return resumeClient.parseResume(request);
     }
 
     /**
@@ -240,49 +233,12 @@ public class AiServiceClient {
         return envelope.data();
     }
 
-    /**
-     * 简历优化建议：针对目标岗位指出该改哪几句。
-     * <p>
-     * ⚠️ <b>只回建议，不改简历、也不落库</b>（文档 §二十一 明确要求
-     * 「AI 优化只返回建议，不直接覆盖原始简历」）。所以这个接口没有任何写操作，
-     * 调用方拿到结果直接返回给前端即可。
-     * <p>
-     * ★ 返回值里 {@code needsFact = true} 的条目表示「这里缺事实，要用户自己补」，
-     * 此时 {@code rewritten} 一定是 null、由 {@code missingFact} 说清要补什么。
-     * <b>前端必须把这两类分开展示</b> —— 混在一起用户会以为 AI 已经替他把经历写好了，
-     * 而编造的经历在面试里被追问两句就露馅。
-     * <p>
-     * ⚠️ 慢接口（模型要写 8 条建议，实测几分钟），读超时按最慢的接口配。
-     *
-     * @throws BizException AI_SERVICE_ERROR / AI_SERVICE_TIMEOUT
-     */
-    public ResumeAnalyzeData analyzeResume(ResumeAnalyzeRequest request) {
-        AiEnvelope<ResumeAnalyzeData> envelope = post(PATH_RESUME_ANALYZE, request,
-                new ParameterizedTypeReference<>() {
-                });
-        return envelope.data();
+    public ResumeAnalyzeResponse analyzeResume(ResumeAnalyzeRequest request) {
+        return resumeClient.analyzeResume(request);
     }
 
-    /**
-     * 简历与职位匹配分析。
-     * <p>
-     * ★ 结果的核心是 {@code items}：<b>逐条要求落到五类结论之一</b>
-     * （已匹配 / 表达缺口 / 证据不足 / 真实缺口 / 待确认），
-     * 每一类都直接指向一个动作。{@code overallScore} 只是展示辅助，
-     * 不参与任何准入判断 —— 「73%」说了等于没说。
-     * <p>
-     * ★ 和 {@link #analyzeResume} 的区别：那个是「这份简历自己怎么写得更好」
-     * （不需要参照物），这个是「对【这个岗位】够不够」（必须有 JD 才成立）。
-     * <p>
-     * ⚠️ 慢接口（实测 100~200 秒），读超时按最慢的接口配。
-     *
-     * @throws BizException AI_SERVICE_ERROR / AI_SERVICE_TIMEOUT
-     */
-    public ResumeMatchData matchResume(ResumeMatchRequest request) {
-        AiEnvelope<ResumeMatchData> envelope = post(PATH_RESUME_MATCH, request,
-                new ParameterizedTypeReference<>() {
-                });
-        return envelope.data();
+    public ResumeMatchResponse matchResume(ResumeMatchRequest request) {
+        return resumeClient.matchResume(request);
     }
 
     /**
