@@ -1,5 +1,10 @@
 package com.zest.mindforgeai.service.impl;
 
+import com.zest.mindforgeai.client.ai.agent.dto.AgentRuntimeStatusResponse;
+import com.zest.mindforgeai.client.ai.agent.dto.AgentToolTestRequest;
+import com.zest.mindforgeai.client.ai.agent.dto.AgentToolTestResponse;
+import com.zest.mindforgeai.client.ai.agent.dto.McpDiscoverRequest;
+import com.zest.mindforgeai.client.ai.agent.dto.McpDiscoverResponse;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -219,7 +224,7 @@ public class AdminAgentServiceImpl implements AdminAgentService {
     }
 
     @Override
-    public AiServiceClient.AgentToolTestData testTool(Long id, AgentToolTestDTO dto) {
+    public AgentToolTestResponse testTool(Long id, AgentToolTestDTO dto) {
         SysAgentTool tool = toolMapper.selectById(id);
         if (tool == null) {
             throw new BizException(ErrorCode.AGENT_TOOL_NOT_FOUND);
@@ -236,7 +241,7 @@ public class AdminAgentServiceImpl implements AdminAgentService {
         Map<String, String> decryptedHeaders = decryptHeaders(tool);
         Long currentUserId = SecurityUtils.getUserId();
 
-        return aiServiceClient.testAgentTool(new AiServiceClient.AgentToolTestRequest(
+        return aiServiceClient.testAgentTool(new AgentToolTestRequest(
                 tool.getCode(),
                 tool.getName(),
                 tool.getDescription(),
@@ -255,8 +260,8 @@ public class AdminAgentServiceImpl implements AdminAgentService {
     // ==================== MCP 发现与导入 ====================
 
     @Override
-    public AiServiceClient.McpDiscoverData discoverMcpTools(McpDiscoverDTO dto) {
-        return aiServiceClient.discoverMcpTools(new AiServiceClient.McpDiscoverRequest(
+    public McpDiscoverResponse discoverMcpTools(McpDiscoverDTO dto) {
+        return aiServiceClient.discoverMcpTools(new McpDiscoverRequest(
                 dto.getServerUrl().trim(),
                 dto.getAuthHeaders() == null ? Map.of() : dto.getAuthHeaders(),
                 Objects.requireNonNullElse(dto.getTimeoutSeconds(), 15)));
@@ -406,12 +411,12 @@ public class AdminAgentServiceImpl implements AdminAgentService {
     }
 
     @Override
-    public AiServiceClient.AgentRuntimeStatusData getRuntimeStatus() {
+    public AgentRuntimeStatusResponse getRuntimeStatus() {
         return aiServiceClient.getAgentRuntimeStatus();
     }
 
     @Override
-    public AiServiceClient.AgentRuntimeStatusData refreshRuntimeConfig() {
+    public AgentRuntimeStatusResponse refreshRuntimeConfig() {
         return aiServiceClient.refreshAgentConfig();
     }
 

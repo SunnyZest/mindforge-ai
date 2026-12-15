@@ -1,5 +1,10 @@
 package com.zest.mindforgeai.service;
 
+import com.zest.mindforgeai.client.ai.agent.dto.AgentRuntimeStatusResponse;
+import com.zest.mindforgeai.client.ai.agent.dto.AgentToolTestRequest;
+import com.zest.mindforgeai.client.ai.agent.dto.AgentToolTestResponse;
+import com.zest.mindforgeai.client.ai.agent.dto.McpDiscoverRequest;
+import com.zest.mindforgeai.client.ai.agent.dto.McpDiscoverResponse;
 import com.zest.mindforgeai.client.AiServiceClient;
 import com.zest.mindforgeai.pojo.dto.AgentSkillCreateDTO;
 import com.zest.mindforgeai.pojo.dto.AgentSkillUpdateDTO;
@@ -29,9 +34,9 @@ public interface AdminAgentService {
 
     void deleteTool(Long id);
 
-    AiServiceClient.AgentToolTestData testTool(Long id, AgentToolTestDTO dto);
+    AgentToolTestResponse testTool(Long id, AgentToolTestDTO dto);
 
-    AiServiceClient.McpDiscoverData discoverMcpTools(McpDiscoverDTO dto);
+    McpDiscoverResponse discoverMcpTools(McpDiscoverDTO dto);
 
     List<AgentToolVO> importMcpTools(McpImportDTO dto);
 
@@ -43,7 +48,7 @@ public interface AdminAgentService {
 
     void deleteSkill(Long id);
 
-    AiServiceClient.AgentRuntimeStatusData getRuntimeStatus();
+    AgentRuntimeStatusResponse getRuntimeStatus();
 
-    AiServiceClient.AgentRuntimeStatusData refreshRuntimeConfig();
+    AgentRuntimeStatusResponse refreshRuntimeConfig();
 }

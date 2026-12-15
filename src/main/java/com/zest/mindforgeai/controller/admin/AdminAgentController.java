@@ -1,5 +1,10 @@
 package com.zest.mindforgeai.controller.admin;
 
+import com.zest.mindforgeai.client.ai.agent.dto.AgentRuntimeStatusResponse;
+import com.zest.mindforgeai.client.ai.agent.dto.AgentToolTestRequest;
+import com.zest.mindforgeai.client.ai.agent.dto.AgentToolTestResponse;
+import com.zest.mindforgeai.client.ai.agent.dto.McpDiscoverRequest;
+import com.zest.mindforgeai.client.ai.agent.dto.McpDiscoverResponse;
 import com.zest.mindforgeai.client.AiServiceClient;
 import com.zest.mindforgeai.common.result.Result;
 import com.zest.mindforgeai.pojo.dto.AgentSkillCreateDTO;
@@ -50,14 +55,14 @@ public class AdminAgentController {
     @Operation(summary = "查询 AI 引擎当前内存加载的 Agent 工具/技能状态快照")
     @GetMapping("/status")
     @PreAuthorize("hasAuthority('admin:agent:manage')")
-    public Result<AiServiceClient.AgentRuntimeStatusData> runtimeStatus() {
+    public Result<AgentRuntimeStatusResponse> runtimeStatus() {
         return Result.success(adminAgentService.getRuntimeStatus());
     }
 
     @Operation(summary = "立即将数据库最新 Agent 工具与技能同步到 AI 引擎内存")
     @PostMapping("/refresh")
     @PreAuthorize("hasAuthority('admin:agent:manage')")
-    public Result<AiServiceClient.AgentRuntimeStatusData> refreshRuntime() {
+    public Result<AgentRuntimeStatusResponse> refreshRuntime() {
         return Result.success(adminAgentService.refreshRuntimeConfig());
     }
 
@@ -98,7 +103,7 @@ public class AdminAgentController {
     @Operation(summary = "在线试运行单个工具（验证连通性与返回内容）")
     @PostMapping("/tools/{id}/test")
     @PreAuthorize("hasAuthority('admin:agent:manage')")
-    public Result<AiServiceClient.AgentToolTestData> testTool(
+    public Result<AgentToolTestResponse> testTool(
             @PathVariable Long id,
             @RequestBody(required = false) AgentToolTestDTO dto) {
         return Result.success(adminAgentService.testTool(id, dto));
@@ -109,7 +114,7 @@ public class AdminAgentController {
     @Operation(summary = "探测外部 MCP Server 暴露的工具列表")
     @PostMapping("/mcp/discover")
     @PreAuthorize("hasAuthority('admin:agent:manage')")
-    public Result<AiServiceClient.McpDiscoverData> discoverMcp(@Valid @RequestBody McpDiscoverDTO dto) {
+    public Result<McpDiscoverResponse> discoverMcp(@Valid @RequestBody McpDiscoverDTO dto) {
         return Result.success(adminAgentService.discoverMcpTools(dto));
     }
 

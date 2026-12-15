@@ -1,22 +1,21 @@
 package com.zest.mindforgeai.client;
 
-import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import com.zest.mindforgeai.client.ai.agent.AiAgentClient;
+import com.zest.mindforgeai.client.ai.agent.dto.AgentRuntimeStatusResponse;
+import com.zest.mindforgeai.client.ai.agent.dto.AgentToolTestRequest;
+import com.zest.mindforgeai.client.ai.agent.dto.AgentToolTestResponse;
+import com.zest.mindforgeai.client.ai.agent.dto.McpDiscoverRequest;
+import com.zest.mindforgeai.client.ai.agent.dto.McpDiscoverResponse;
+import com.zest.mindforgeai.client.ai.calendar.AiCalendarClient;
+import com.zest.mindforgeai.client.ai.calendar.dto.InvitationExtractRequest;
+import com.zest.mindforgeai.client.ai.calendar.dto.InvitationExtractResponse;
+import com.zest.mindforgeai.client.ai.calendar.dto.UrlExtractResponse;
 import com.zest.mindforgeai.client.ai.chat.AiChatClient;
 import com.zest.mindforgeai.client.ai.chat.ChatStreamHandler;
 import com.zest.mindforgeai.client.ai.chat.dto.ChatRequest;
 import com.zest.mindforgeai.client.ai.chat.dto.ChatResponse;
 import com.zest.mindforgeai.client.ai.chat.dto.SearchRequest;
 import com.zest.mindforgeai.client.ai.chat.dto.SearchResponse;
-import com.zest.mindforgeai.client.ai.resume.AiResumeClient;
-import com.zest.mindforgeai.client.ai.resume.dto.ResumeAnalyzeRequest;
-import com.zest.mindforgeai.client.ai.resume.dto.ResumeAnalyzeResponse;
-import com.zest.mindforgeai.client.ai.resume.dto.ResumeMatchRequest;
-import com.zest.mindforgeai.client.ai.resume.dto.ResumeMatchResponse;
-import com.zest.mindforgeai.client.ai.resume.dto.ResumeParseRequest;
-import com.zest.mindforgeai.client.ai.resume.dto.ResumeParseResponse;
 import com.zest.mindforgeai.client.ai.interview.AiInterviewClient;
 import com.zest.mindforgeai.client.ai.interview.dto.InterviewAnalyzeRequest;
 import com.zest.mindforgeai.client.ai.interview.dto.InterviewAnalyzeResponse;
@@ -27,71 +26,28 @@ import com.zest.mindforgeai.client.ai.interview.dto.InterviewReportResponse;
 import com.zest.mindforgeai.client.ai.job.AiJobClient;
 import com.zest.mindforgeai.client.ai.job.dto.JobParseRequest;
 import com.zest.mindforgeai.client.ai.job.dto.JobParseResponse;
-import com.zest.mindforgeai.client.ai.salary.AiSalaryClient;
-import com.zest.mindforgeai.client.ai.salary.dto.SalaryEstimateRequest;
-import com.zest.mindforgeai.client.ai.salary.dto.SalaryEstimateResponse;
-import com.zest.mindforgeai.client.ai.calendar.AiCalendarClient;
-import com.zest.mindforgeai.client.ai.calendar.dto.InvitationExtractRequest;
-import com.zest.mindforgeai.client.ai.calendar.dto.InvitationExtractResponse;
-import com.zest.mindforgeai.client.ai.calendar.dto.UrlExtractResponse;
 import com.zest.mindforgeai.client.ai.platform.AiPlatformClient;
 import com.zest.mindforgeai.client.ai.platform.dto.AiStatus;
 import com.zest.mindforgeai.client.ai.platform.dto.EffectiveConfigResponse;
-import com.zest.mindforgeai.common.constant.ErrorCode;
-import com.zest.mindforgeai.common.context.TraceIdHolder;
-import com.zest.mindforgeai.common.exception.BizException;
-import com.zest.mindforgeai.common.properties.AiServiceProperties;
-import com.zest.mindforgeai.security.LoginUser;
-import lombok.extern.slf4j.Slf4j;
-import org.springframework.core.ParameterizedTypeReference;
-import org.springframework.http.HttpHeaders;
-import org.springframework.http.HttpStatusCode;
-import org.springframework.http.MediaType;
-import org.springframework.http.client.ClientHttpResponse;
-import org.springframework.http.client.SimpleClientHttpRequestFactory;
-import org.springframework.security.core.Authentication;
-import org.springframework.security.core.context.SecurityContextHolder;
+import com.zest.mindforgeai.client.ai.resume.AiResumeClient;
+import com.zest.mindforgeai.client.ai.resume.dto.ResumeAnalyzeRequest;
+import com.zest.mindforgeai.client.ai.resume.dto.ResumeAnalyzeResponse;
+import com.zest.mindforgeai.client.ai.resume.dto.ResumeMatchRequest;
+import com.zest.mindforgeai.client.ai.resume.dto.ResumeMatchResponse;
+import com.zest.mindforgeai.client.ai.resume.dto.ResumeParseRequest;
+import com.zest.mindforgeai.client.ai.resume.dto.ResumeParseResponse;
+import com.zest.mindforgeai.client.ai.salary.AiSalaryClient;
+import com.zest.mindforgeai.client.ai.salary.dto.SalaryEstimateRequest;
+import com.zest.mindforgeai.client.ai.salary.dto.SalaryEstimateResponse;
 import org.springframework.stereotype.Component;
-import org.springframework.util.StringUtils;
-import org.springframework.web.client.ResourceAccessException;
-import org.springframework.web.client.RestClient;
-import org.springframework.web.client.RestClientException;
-import org.springframework.web.client.RestClientResponseException;
-
-import java.io.BufferedReader;
-import java.io.IOException;
-import java.io.InputStreamReader;
-import java.math.BigDecimal;
-import java.nio.charset.StandardCharsets;
-import java.time.Duration;
-import java.util.List;
-import java.util.Map;
-import java.util.function.Supplier;
-
-import static com.zest.mindforgeai.client.ai.AiServiceConstants.*;
 
 /**
- * 调 Python AI 服务（Java → Python 方向）。
- * <p>
- * 走 {@code /internal/ai/v1/**}，鉴权用 {@code X-Service-Token} 头 ——
- * 和 Python 调 Java 用的是同一个 token 值。
- * <p>
- * <b>关于超时</b>：对话接口要等大模型逐 token 生成完整回答，
- * 几十秒是正常的，所以读超时按最慢的接口配（默认 120 秒）。
- * 配短了会大面积超时，而且错误信息看起来像「AI 服务挂了」，很容易误判。
- *
- * @author crx
- * @since 2026-10-08
+ * AI 服务门面，只做领域 client 的委托。
+ * 新代码可以直接依赖具体领域 client；这个类保留是为了不打断既有调用方。
  */
-@Slf4j
 @Component
 public class AiServiceClient {
 
-    private final AiServiceProperties properties;
-    private final RestClient restClient;
-    private final RestClient configClient;
-
-    private final ObjectMapper objectMapper;
     private final AiChatClient chatClient;
     private final AiResumeClient resumeClient;
     private final AiInterviewClient interviewClient;
@@ -99,18 +55,16 @@ public class AiServiceClient {
     private final AiSalaryClient salaryClient;
     private final AiCalendarClient calendarClient;
     private final AiPlatformClient platformClient;
+    private final AiAgentClient agentClient;
 
-    public AiServiceClient(AiServiceProperties properties,
-                           ObjectMapper objectMapper,
-                           AiChatClient chatClient,
+    public AiServiceClient(AiChatClient chatClient,
                            AiResumeClient resumeClient,
                            AiInterviewClient interviewClient,
                            AiJobClient jobClient,
                            AiSalaryClient salaryClient,
                            AiCalendarClient calendarClient,
-                           AiPlatformClient platformClient) {
-        this.properties = properties;
-        this.objectMapper = objectMapper;
+                           AiPlatformClient platformClient,
+                           AiAgentClient agentClient) {
         this.chatClient = chatClient;
         this.resumeClient = resumeClient;
         this.interviewClient = interviewClient;
@@ -118,36 +72,9 @@ public class AiServiceClient {
         this.salaryClient = salaryClient;
         this.calendarClient = calendarClient;
         this.platformClient = platformClient;
-
-        SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
-        factory.setConnectTimeout((int) properties.getConnectTimeout().toMillis());
-        factory.setReadTimeout((int) properties.getReadTimeout().toMillis());
-
-        this.restClient = RestClient.builder()
-                .baseUrl(properties.getBaseUrl())
-                .requestFactory(factory)
-                .defaultHeader(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE)
-                .defaultHeader(HEADER_SERVICE_TOKEN, properties.getServiceToken())
-                .build();
-
-        // 配置快照用的短超时客户端（理由见 configClient 字段的注释）
-        SimpleClientHttpRequestFactory configFactory = new SimpleClientHttpRequestFactory();
-        configFactory.setConnectTimeout((int) CONFIG_CONNECT_TIMEOUT.toMillis());
-        configFactory.setReadTimeout((int) CONFIG_READ_TIMEOUT.toMillis());
-
-        this.configClient = RestClient.builder()
-                .baseUrl(properties.getBaseUrl())
-                .requestFactory(configFactory)
-                .defaultHeader(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE)
-                .defaultHeader(HEADER_SERVICE_TOKEN, properties.getServiceToken())
-                .build();
+        this.agentClient = agentClient;
     }
 
-    /**
-     * 基于知识库问答。
-     *
-     * @throws BizException AI_SERVICE_ERROR / AI_SERVICE_TIMEOUT
-     */
     public ChatResponse chat(ChatRequest request) {
         return chatClient.chat(request);
     }
@@ -156,11 +83,6 @@ public class AiServiceClient {
         return chatClient.search(request);
     }
 
-    public AiStatus status() {
-        return platformClient.status();
-    }
-
-    /** 流式对话委托给 Chat 域 client。 */
     public void chatStream(ChatRequest request, ChatStreamHandler handler) {
         chatClient.chatStream(request, handler);
     }
@@ -169,16 +91,16 @@ public class AiServiceClient {
         return resumeClient.parseResume(request);
     }
 
-    public JobParseResponse parseJob(JobParseRequest request) {
-        return jobClient.parseJob(request);
-    }
-
     public ResumeAnalyzeResponse analyzeResume(ResumeAnalyzeRequest request) {
         return resumeClient.analyzeResume(request);
     }
 
     public ResumeMatchResponse matchResume(ResumeMatchRequest request) {
         return resumeClient.matchResume(request);
+    }
+
+    public JobParseResponse parseJob(JobParseRequest request) {
+        return jobClient.parseJob(request);
     }
 
     public SalaryEstimateResponse estimateSalary(SalaryEstimateRequest request) {
@@ -205,294 +127,31 @@ public class AiServiceClient {
         return calendarClient.extractInvitation(request);
     }
 
+    public AiStatus status() {
+        return platformClient.status();
+    }
+
     public EffectiveConfigResponse effectiveConfig() {
         return platformClient.effectiveConfig();
     }
 
-    // ---------- 内部 ----------
-
-    /**
-     * ⚠️ 这里必须用 {@link ParameterizedTypeReference} 而不是 {@code AiEnvelope.class}。
-     * <p>
-     * 传 {@code Class} 对象会把泛型信息丢掉 —— Jackson 只能把 {@code data} 反序列化成
-     * {@code LinkedHashMap}，取出来强转成 {@code ChatData} 就抛 ClassCastException。
-     * 实测踩过，错误信息是「系统内部异常」，很容易往错的方向查。
-     * <p>
-     * {@code ParameterizedTypeReference} 是匿名子类，能在运行期保留
-     * {@code AiEnvelope<ChatData>} 这个完整类型，Jackson 就能正确反序列化。
-     */
-    private <T> AiEnvelope<T> post(String path, Object body,
-                                   ParameterizedTypeReference<AiEnvelope<T>> typeRef) {
-        return post(restClient, path, body, typeRef);
+    public McpDiscoverResponse discoverMcpTools(McpDiscoverRequest request) {
+        return agentClient.discoverMcpTools(request);
     }
 
-    /**
-     * 同 {@link #post(String, Object, ParameterizedTypeReference)}，但指定用哪个客户端。
-     * <p>
-     * 只有超时预算不同的接口需要（状态探测 / 邀约抽取 / 配置快照各有一个专用客户端）。
-     * 其余接口一律走主客户端，别为了「顺手」把慢接口也换成短超时的那个。
-     */
-    private <T> AiEnvelope<T> post(RestClient client, String path, Object body,
-                                   ParameterizedTypeReference<AiEnvelope<T>> typeRef) {
-        return call(path, () -> client.post()
-                .uri(path)
-                // ⚠️ traceId 必须用【请求级】header 带过去，不能放进 defaultHeader ——
-                //    defaultHeader 在构造时求值一次，而 traceId 是每个请求一个（ThreadLocal），
-                //    那样只会带上一串 null。
-                .header(HEADER_TRACE_ID, currentTraceId())
-                .header(HEADER_USER_ID, currentUserId())
-                .body(body)
-                .retrieve()
-                .body(typeRef));
+    public AgentToolTestResponse testAgentTool(AgentToolTestRequest request) {
+        return agentClient.testAgentTool(request);
     }
 
-    /**
-     * GET 版本。目前只有「配置快照」这类纯读接口用得上。
-     * <p>
-     * 和 {@link #post} 共用 {@link #call} 的异常翻译 —— 两个分支各写一遍的话，
-     * 迟早会出现「同一个 Python 错误码，POST 翻成 42201、GET 翻成 50201」这种事。
-     */
-    private <T> AiEnvelope<T> get(RestClient client, String path,
-                                  ParameterizedTypeReference<AiEnvelope<T>> typeRef) {
-        return call(path, () -> client.get()
-                .uri(path)
-                .header(HEADER_TRACE_ID, currentTraceId())
-                .header(HEADER_USER_ID, currentUserId())
-                .retrieve()
-                .body(typeRef));
+    public AgentRuntimeStatusResponse getAgentRuntimeStatus() {
+        return agentClient.getRuntimeStatus();
     }
 
-    /**
-     * 发请求 + 统一校验信封 + 统一翻译异常。
-     * <p>
-     * 抽成「传一个 Supplier 进来」而不是把两种 HTTP 方法各写一遍 try/catch：
-     * 这里的 catch 分支有 5 个，每个都对应一次真实踩坑（见各分支注释），
-     * 复制两份必然有一份先腐烂。
-     */
-    private <T> AiEnvelope<T> call(String path, Supplier<AiEnvelope<T>> request) {
-        try {
-            AiEnvelope<T> envelope = request.get();
-
-            if (envelope == null) {
-                throw new BizException(ErrorCode.AI_SERVICE_ERROR, "AI 服务返回了空响应");
-            }
-            // Python 侧业务错误（参数校验等）也用 code 表达，这里统一转成 Java 的异常
-            if (envelope.code() == null || envelope.code() != 0) {
-                throw new BizException(ErrorCode.AI_SERVICE_ERROR,
-                        "AI 服务返回错误：" + envelope.message());
-            }
-            if (envelope.data() == null) {
-                throw new BizException(ErrorCode.AI_SERVICE_ERROR, "AI 服务返回的数据为空");
-            }
-            return envelope;
-
-        } catch (BizException e) {
-            throw e;
-
-        } catch (ResourceAccessException e) {
-            // 连不上 / 读超时。这两种在 RestClient 里都是 ResourceAccessException，
-            // 靠 message 区分太脆，统一按「AI 服务超时或不可用」报，并把原因带上
-            log.error("调用 AI 服务失败 path={}", path, e);
-            throw new BizException(ErrorCode.AI_SERVICE_TIMEOUT,
-                    "AI 服务暂时不可用，请稍后重试");
-
-        } catch (RestClientResponseException e) {
-            // 注意变量名：不能叫 body —— 那是本方法参数的名字，Java 不允许内层作用域遮蔽参数
-            String errorBody = e.getResponseBodyAsString();
-            log.error("AI 服务返回异常状态 path={} status={} body={}",
-                    path, e.getStatusCode(), errorBody);
-            throw translateErrorStatus(e.getStatusCode(), errorBody);
-
-        } catch (RestClientException e) {
-            // 走到这里说明【状态码是 2xx，但响应体读不出来】。
-            //
-            // 最常见的原因：本端读超时【先于】服务端触发 —— 连接被掐断，响应只剩半截，
-            // 连 Content-Type 都读不到，Spring 就按 application/octet-stream 去找消息转换器，
-            // 报「Error while extracting response ... content type [application/octet-stream]」。
-            // 这条信息完全指不出真因（看着像格式问题），实测被它带偏过一次，所以单独识别。
-            //
-            // 根治办法是让本端超时长于服务端（见 application.yml 的 read-timeout 说明）。
-            log.error("AI 服务响应读取失败（多半是本端读超时先于服务端触发）path={}", path, e);
-            throw new BizException(ErrorCode.AI_SERVICE_TIMEOUT,
-                    "AI 服务响应超时或连接中断，请稍后重试");
-
-        } catch (Exception e) {
-            log.error("调用 AI 服务出现未知错误 path={}", path, e);
-            throw new BizException(ErrorCode.AI_SERVICE_ERROR, "调用 AI 服务失败");
-        }
+    public AgentRuntimeStatusResponse refreshAgentConfig() {
+        return agentClient.refreshConfig();
     }
 
-    /**
-     * 把响应体解析成信封，取里面的错误码和提示。
-     * <p>
-     * 解析不了就返回 null —— 走到这里说明状态码已经不对了，
-     * 响应体完全可能是网关 / 反代的 HTML 错误页，不是我们约定的 JSON。
-     * 那种情况下抛异常只会把原始错误盖掉。
-     */
-    /**
-     * 当前请求的 traceId；拿不到就给空串。
-     *
-     * <p>⚠️ 注意是「当前请求」—— 异步线程里 TraceIdHolder 是空的
-     * （ThreadLocal），所以调用方必须在请求线程上先捕获再带进去，
-     * 这一点和 {@code SecurityContext} 一样，见 ConversationController.sendMessageStream。
-     */
-    private static String currentTraceId() {
-        String traceId = TraceIdHolder.get();
-        return traceId == null ? "" : traceId;
-    }
-
-    /**
-     * 当前请求的用户 id；拿不到（未登录、或异步线程里上下文为空）就给空串。
-     *
-     * <p>⚠️ 不能直接用 {@code SecurityUtils.getUserId()} —— 它在未登录时抛 40101，
-     * 而「带上是谁触发的」只是记账用的附加信息，不该让一次已经通过鉴权的 AI 调用挂掉。
-     */
-    private static String currentUserId() {
-        Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
-        if (authentication == null
-                || !(authentication.getPrincipal() instanceof LoginUser loginUser)
-                || loginUser.getUserId() == null) {
-            return "";
-        }
-        return String.valueOf(loginUser.getUserId());
-    }
-
-    private AiEnvelope<Object> parseEnvelope(String body) {
-        if (!StringUtils.hasText(body)) {
-            return null;
-        }
-        try {
-            return objectMapper.readValue(body, new TypeReference<>() {
-            });
-        } catch (Exception e) {
-            log.debug("AI 服务的异常响应不是约定的 JSON 信封，忽略：{}", e.getMessage());
-            return null;
-        }
-    }
-
-    /**
-     * 把「非 2xx + 响应体」翻译成业务异常。
-     * <p>
-     * ★ Python 侧的错误码和本项目的 {@link ErrorCode} 是<b>同一套数值</b>
-     * （见 Python 侧 {@code app/main.py} 的各 handler），所以先试着翻回枚举。
-     * 不这么做的话，「这个 PDF 是扫描件、读不出文字」(42201) 会退化成一个
-     * 笼统的 50201「AI 服务异常」—— 用户看到「服务异常」会以为重试就好，
-     * 而真正该说的是「换个能复制文字的 PDF」。排查方向也被带偏。
-     * <p>
-     * 两个调用点共用（{@link #post} 和 {@link #chatStream}），避免两边翻译得不一样。
-     */
-    private BizException translateErrorStatus(HttpStatusCode status, String body) {
-        AiEnvelope<Object> envelope = parseEnvelope(body);
-        if (envelope != null && envelope.code() != null && envelope.code() != 0) {
-            return new BizException(
-                    ErrorCode.fromCode(envelope.code()).orElse(ErrorCode.AI_SERVICE_ERROR),
-                    envelope.message());
-        }
-        // 非约定信封：原始响应只进日志，回给用户的是 ErrorCode 自带的通用文案，
-        // 避免把上游 500 的 HTML / 堆栈片段透出到前端。
-        log.warn("AI 服务返回非约定信封：status={} body={}", status, body);
-        return new BizException(ErrorCode.AI_SERVICE_ERROR);
-    }
-
-    // ---------- 报文结构 ----------
-
-    /** Python 侧统一响应包装：{@code {code, message, data}} */
-    @JsonIgnoreProperties(ignoreUnknown = true)
-    public record AiEnvelope<T>(Integer code, String message, T data) {
-    }
-
-    // ---------- 状态探测 ----------
-
-    // ---------- Agent 动态工具探测 / 测试 / 热刷新 ----------
-
-    public McpDiscoverData discoverMcpTools(McpDiscoverRequest request) {
-        AiEnvelope<McpDiscoverData> envelope = post(PATH_AGENT_MCP_DISCOVER, request,
-                new ParameterizedTypeReference<>() {
-                });
-        return envelope.data();
-    }
-
-    public AgentToolTestData testAgentTool(AgentToolTestRequest request) {
-        AiEnvelope<AgentToolTestData> envelope = post(PATH_AGENT_TOOL_TEST, request,
-                new ParameterizedTypeReference<>() {
-                });
-        return envelope.data();
-    }
-
-    /** 查询 Python 内存当前生效的 Agent 工具与技能快照（走 5 秒短超时 configClient） */
-    public AgentRuntimeStatusData getAgentRuntimeStatus() {
-        AiEnvelope<AgentRuntimeStatusData> envelope = get(configClient, PATH_AGENT_STATUS,
-                new ParameterizedTypeReference<>() {
-                });
-        return envelope.data();
-    }
-
-    /** 主动触发 Python 立即刷新 Agent 工具与技能缓存，并返回刷新后的内存快照 */
-    public AgentRuntimeStatusData refreshAgentConfig() {
-        AiEnvelope<AgentRuntimeStatusData> envelope = call(PATH_AGENT_CONFIG_REFRESH, () -> configClient.post()
-                .uri(PATH_AGENT_CONFIG_REFRESH)
-                .header(HEADER_TRACE_ID, currentTraceId())
-                .header(HEADER_USER_ID, currentUserId())
-                .retrieve()
-                .body(new ParameterizedTypeReference<>() {
-                }));
-        return envelope.data();
-    }
-
-    /** 尽力而为地通知 Python 立即热刷新 Agent 工具与技能缓存，失败仅打告警不影响管理端写库 */
     public void refreshAgentConfigQuietly() {
-        try {
-            configClient.post()
-                    .uri(PATH_AGENT_CONFIG_REFRESH)
-                    .header(HEADER_TRACE_ID, currentTraceId())
-                    .header(HEADER_USER_ID, currentUserId())
-                    .retrieve()
-                    .toBodilessEntity();
-        } catch (Exception e) {
-            log.warn("通知 Python 立即刷新 Agent 配置失败（将由 60 秒轮询兜底）：{}", e.getMessage());
-        }
-    }
-
-    @JsonIgnoreProperties(ignoreUnknown = true)
-    public record AgentRuntimeStatusData(Integer toolCount,
-                                         Integer skillCount,
-                                         String source,
-                                         String refreshedAt,
-                                         String lastError) {
-    }
-
-    public record McpDiscoverRequest(String serverUrl,
-                                     Map<String, String> headers,
-                                     Integer timeoutSeconds) {
-    }
-
-    @JsonIgnoreProperties(ignoreUnknown = true)
-    public record McpDiscoverData(List<McpDiscoveredTool> tools, Integer total) {
-    }
-
-    @JsonIgnoreProperties(ignoreUnknown = true)
-    public record McpDiscoveredTool(String name, String description, JsonNode inputSchema) {
-    }
-
-    public record AgentToolTestRequest(String code,
-                                       String name,
-                                       String description,
-                                       String toolType,
-                                       JsonNode parametersSchema,
-                                       String httpUrl,
-                                       String httpMethod,
-                                       String mcpToolName,
-                                       Map<String, String> authHeaders,
-                                       Integer timeoutSeconds,
-                                       Map<String, Object> arguments,
-                                       String testUserId,
-                                       String knowledgeBaseId) {
-    }
-
-    @JsonIgnoreProperties(ignoreUnknown = true)
-    public record AgentToolTestData(Boolean success,
-                                    Integer durationMs,
-                                    String summary,
-                                    String output) {
+        agentClient.refreshConfigQuietly();
     }
 }
