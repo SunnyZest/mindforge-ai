@@ -67,19 +67,12 @@ jobs:
         run: |
           set -euo pipefail
           CID=$(docker ps --filter publish=3306 --format '{{.ID}}' | head -n 1)
-          # schema 里写的是 CREATE DATABASE/USE `mindforge`，测试库需要换成 mindforge_test，
-          # 否则会把测试数据灌进开发库（AbstractApiTest 会 DELETE 业务表）。
-          sed 's/`mindforge`/`mindforge_test`/g' script/sql/mindforge-schema.sql \
-            | docker exec -i "$CID" mysql -uroot -proot
-          TABLES=$(docker exec -i "$CID" mysql -uroot -proot -N -e \
-            "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='mindforge_test';")
-          echo "mindforge_test tables=$TABLES"
-          test "$TABLES" -ge 30
+          # 只建空库；表结构与种子数据由测试上下文启动时的 Flyway V1 创建。
+          docker exec -i "$CID" mysql -uroot -proot -e \
+            "CREATE DATABASE IF NOT EXISTS mindforge_test DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;"
 
       - name: 构建 + 测试 + SpotBugs + JaCoCo
-        run: |
-          chmod +x mvnw
-          ./mvnw -B verify
+        run: mvn -B -ntp verify
 
       - name: 上传测试与静态检查报告
         if: always()
