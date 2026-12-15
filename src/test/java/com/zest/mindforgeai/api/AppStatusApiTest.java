@@ -1,5 +1,8 @@
 package com.zest.mindforgeai.api;
 
+import com.zest.mindforgeai.client.ai.platform.dto.AiStatus;
+import com.zest.mindforgeai.client.ai.platform.dto.EffectiveConfigResponse;
+import com.zest.mindforgeai.client.ai.platform.dto.EffectiveConfigScene;
 import com.zest.mindforgeai.client.AiServiceClient;
 import com.zest.mindforgeai.common.constant.ErrorCode;
 import com.zest.mindforgeai.support.AbstractApiTest;
@@ -32,7 +35,7 @@ class AppStatusApiTest extends AbstractApiTest {
     @DisplayName("★ 模型已配置 → READY，llmConfigured=true")
     void readyWhenConfigured() {
         when(aiServiceClient.status()).thenReturn(
-                new AiServiceClient.StatusData(true, "DB"));
+                new AiStatus(true, "DB"));
 
         ApiResult res = get(PATH, loginAsUser()).assertSuccess().assertCamelCase();
 
@@ -44,7 +47,7 @@ class AppStatusApiTest extends AbstractApiTest {
     @DisplayName("★ 服务在线但缺模型密钥 → DEGRADED（不报错，只是提示配置不全）")
     void degradedWhenNotConfigured() {
         when(aiServiceClient.status()).thenReturn(
-                new AiServiceClient.StatusData(false, "ENV"));
+                new AiStatus(false, "ENV"));
 
         ApiResult res = get(PATH, loginAsUser()).assertSuccess();
 
@@ -67,7 +70,7 @@ class AppStatusApiTest extends AbstractApiTest {
     @DisplayName("★ 只回两个字段：不暴露模型名 / 配置来源（内部选型不该摊到前端）")
     void doesNotLeakInternals() {
         when(aiServiceClient.status()).thenReturn(
-                new AiServiceClient.StatusData(true, "DB"));
+                new AiStatus(true, "DB"));
 
         ApiResult res = get(PATH, loginAsUser()).assertSuccess();
 

@@ -1,5 +1,8 @@
 package com.zest.mindforgeai.service.impl;
 
+import com.zest.mindforgeai.client.ai.platform.dto.AiStatus;
+import com.zest.mindforgeai.client.ai.platform.dto.EffectiveConfigResponse;
+import com.zest.mindforgeai.client.ai.platform.dto.EffectiveConfigScene;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.zest.mindforgeai.client.AiServiceClient;
@@ -263,7 +266,7 @@ public class AdminAiModelServiceImpl implements AdminAiModelService {
      */
     @Override
     public AiEffectiveConfigVO effectiveConfig() {
-        AiServiceClient.EffectiveConfigData data;
+        EffectiveConfigResponse data;
         try {
             data = aiServiceClient.effectiveConfig();
         } catch (BizException e) {
@@ -281,7 +284,7 @@ public class AdminAiModelServiceImpl implements AdminAiModelService {
         return vo;
     }
 
-    private static AiEffectiveConfigVO.SceneVO toSceneVO(AiServiceClient.SceneConfig source) {
+    private static AiEffectiveConfigVO.SceneVO toSceneVO(EffectiveConfigScene source) {
         AiEffectiveConfigVO.SceneVO vo = new AiEffectiveConfigVO.SceneVO();
         vo.setScene(source.scene());
         vo.setModel(source.model());

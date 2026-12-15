@@ -1,5 +1,8 @@
 package com.zest.mindforgeai.service.impl;
 
+import com.zest.mindforgeai.client.ai.platform.dto.AiStatus;
+import com.zest.mindforgeai.client.ai.platform.dto.EffectiveConfigResponse;
+import com.zest.mindforgeai.client.ai.platform.dto.EffectiveConfigScene;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.zest.mindforgeai.client.AiServiceClient;
 import com.zest.mindforgeai.common.properties.AiGuardProperties;
@@ -61,7 +64,7 @@ public class AppStatusServiceImpl implements AppStatusService {
         AiStatusVO vo = new AiStatusVO();
 
         try {
-            AiServiceClient.StatusData data = aiClient.status();
+            AiStatus data = aiClient.status();
             boolean configured = Boolean.TRUE.equals(data.llmConfigured());
 
             vo.setStatus(configured ? STATUS_READY : STATUS_DEGRADED);

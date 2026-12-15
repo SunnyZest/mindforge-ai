@@ -1,5 +1,8 @@
 package com.zest.mindforgeai.api;
 
+import com.zest.mindforgeai.client.ai.platform.dto.AiStatus;
+import com.zest.mindforgeai.client.ai.platform.dto.EffectiveConfigResponse;
+import com.zest.mindforgeai.client.ai.platform.dto.EffectiveConfigScene;
 import com.zest.mindforgeai.client.AiServiceClient;
 import com.zest.mindforgeai.common.constant.ErrorCode;
 import com.zest.mindforgeai.common.exception.BizException;
@@ -41,19 +44,19 @@ class AdminAiModelEffectiveApiTest extends AbstractApiTest {
         token = loginAsAdmin();
     }
 
-    private static AiServiceClient.SceneConfig scene(String scene, String model,
+    private static EffectiveConfigScene scene(String scene, String model,
                                                     String source, String baseUrl, boolean hasKey) {
-        return new AiServiceClient.SceneConfig(scene, model, source, baseUrl, hasKey);
+        return new EffectiveConfigScene(scene, model, source, baseUrl, hasKey);
     }
 
-    private void stub(AiServiceClient.EffectiveConfigData data) {
+    private void stub(EffectiveConfigResponse data) {
         when(aiServiceClient.effectiveConfig()).thenReturn(data);
     }
 
     @Test
     @DisplayName("三个用途原样透传，来源与「上次同步时间」都带上")
     void returnsSnapshotAsIs() {
-        stub(new AiServiceClient.EffectiveConfigData(
+        stub(new EffectiveConfigResponse(
                 List.of(
                         scene("CHAT", "qwen3.8-flash", "java",
                                 "https://dashscope.aliyuncs.com/compatible-mode/v1", true),
@@ -86,7 +89,7 @@ class AdminAiModelEffectiveApiTest extends AbstractApiTest {
     @Test
     @DisplayName("★ 响应里只有 hasKey，没有任何 Key（连掩码都没有）")
     void neverExposesApiKey() {
-        stub(new AiServiceClient.EffectiveConfigData(
+        stub(new EffectiveConfigResponse(
                 List.of(scene("CHAT", "qwen3.8-flash", "java", "https://x.invalid/v1", true)),
                 "2026-10-29T09:40:00+08:00",
                 null));
@@ -102,7 +105,7 @@ class AdminAiModelEffectiveApiTest extends AbstractApiTest {
     @Test
     @DisplayName("上次同步失败时 lastError 如实带出来（前端要能提示「改了没生效」）")
     void carriesLastError() {
-        stub(new AiServiceClient.EffectiveConfigData(
+        stub(new EffectiveConfigResponse(
                 List.of(scene("CHAT", "qwen3.8-flash", "java", "https://x.invalid/v1", true)),
                 "2026-10-29T09:40:00+08:00",
                 "Connection refused"));

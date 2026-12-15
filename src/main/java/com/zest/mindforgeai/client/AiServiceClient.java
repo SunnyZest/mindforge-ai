@@ -34,6 +34,9 @@ import com.zest.mindforgeai.client.ai.calendar.AiCalendarClient;
 import com.zest.mindforgeai.client.ai.calendar.dto.InvitationExtractRequest;
 import com.zest.mindforgeai.client.ai.calendar.dto.InvitationExtractResponse;
 import com.zest.mindforgeai.client.ai.calendar.dto.UrlExtractResponse;
+import com.zest.mindforgeai.client.ai.platform.AiPlatformClient;
+import com.zest.mindforgeai.client.ai.platform.dto.AiStatus;
+import com.zest.mindforgeai.client.ai.platform.dto.EffectiveConfigResponse;
 import com.zest.mindforgeai.common.constant.ErrorCode;
 import com.zest.mindforgeai.common.context.TraceIdHolder;
 import com.zest.mindforgeai.common.exception.BizException;
@@ -86,43 +89,6 @@ public class AiServiceClient {
 
     private final AiServiceProperties properties;
     private final RestClient restClient;
-
-    /**
-     * 状态探测专用客户端。
-     * <p>
-     * ★ <b>为什么不能复用 {@link #restClient}</b>：它的读超时按最慢的接口定成了 660 秒
-     * （对话、简历/JD 解析都要等模型生成）。状态徽章是首页上的东西 ——
-     * Python 一旦「端口通但卡住」，用同一个客户端会让首页白等 11 分钟。
-     * 所以这里单独给一个 2s 连接 / 3s 读取的短超时客户端。
-     */
-    private final RestClient probeClient;
-
-    /**
-     * 邀约抽取专用客户端。
-     * <p>
-     * ★ <b>为什么也不能复用 {@link #restClient}</b>：它的读超时是 660 秒，
-     * 而邀约抽取是<b>用户盯着进度条等</b>的同步接口，前端自己 120 秒就断了。
-     * 用 660 秒的话，Python 一旦卡住，用户会在 120 秒时收到一个网络错误
-     * （看到的是「请求超时」，而不是后端给的「AI 服务超时，请稍后重试」），
-     * 同时 Java 线程还要再空等 9 分钟。
-     * <p>
-     * 115 秒这个数的取法：<b>略小于前端的 120 秒</b>。这样正常慢请求（预期 10~20 秒、
-     * 最坏 120 秒）在 115 秒内都还能拿到结果；真超时了也由后端先返回业务错误，
-     * 前端拿到的是能展示的文案，而不是自己断连。
-     */
-    private final RestClient invitationClient;
-
-    /**
-     * 配置快照专用客户端。
-     * <p>
-     * ★ <b>为什么不复用 {@link #restClient}</b>：那个读超时是 660 秒（等模型生成用的）。
-     * 而「当前生效配置」读的是 Python 内存里的一个 dict，正常耗时是毫秒级。
-     * 用 660 秒的话，Python 一旦卡住，管理端那个页面会一直转圈，
-     * 管理员会以为「接口没做」而不是「Python 挂了」。
-     * <p>
-     * 5 秒的取法：内存快照本身没有 IO，5 秒足够覆盖 GC / 线程调度抖动；
-     * 真超过 5 秒，那一定是 Python 出了问题，早点报错比干等有用。
-     */
     private final RestClient configClient;
 
     private final ObjectMapper objectMapper;
@@ -132,6 +98,7 @@ public class AiServiceClient {
     private final AiJobClient jobClient;
     private final AiSalaryClient salaryClient;
     private final AiCalendarClient calendarClient;
+    private final AiPlatformClient platformClient;
 
     public AiServiceClient(AiServiceProperties properties,
                            ObjectMapper objectMapper,
@@ -140,7 +107,8 @@ public class AiServiceClient {
                            AiInterviewClient interviewClient,
                            AiJobClient jobClient,
                            AiSalaryClient salaryClient,
-                           AiCalendarClient calendarClient) {
+                           AiCalendarClient calendarClient,
+                           AiPlatformClient platformClient) {
         this.properties = properties;
         this.objectMapper = objectMapper;
         this.chatClient = chatClient;
@@ -149,6 +117,7 @@ public class AiServiceClient {
         this.jobClient = jobClient;
         this.salaryClient = salaryClient;
         this.calendarClient = calendarClient;
+        this.platformClient = platformClient;
 
         SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
         factory.setConnectTimeout((int) properties.getConnectTimeout().toMillis());
@@ -157,30 +126,6 @@ public class AiServiceClient {
         this.restClient = RestClient.builder()
                 .baseUrl(properties.getBaseUrl())
                 .requestFactory(factory)
-                .defaultHeader(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE)
-                .defaultHeader(HEADER_SERVICE_TOKEN, properties.getServiceToken())
-                .build();
-
-        // 状态探测用的短超时客户端（理由见 probeClient 字段的注释）
-        SimpleClientHttpRequestFactory probeFactory = new SimpleClientHttpRequestFactory();
-        probeFactory.setConnectTimeout((int) PROBE_CONNECT_TIMEOUT.toMillis());
-        probeFactory.setReadTimeout((int) PROBE_READ_TIMEOUT.toMillis());
-
-        this.probeClient = RestClient.builder()
-                .baseUrl(properties.getBaseUrl())
-                .requestFactory(probeFactory)
-                .defaultHeader(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE)
-                .defaultHeader(HEADER_SERVICE_TOKEN, properties.getServiceToken())
-                .build();
-
-        // 邀约抽取用的中短超时客户端（理由见 invitationClient 字段的注释）
-        SimpleClientHttpRequestFactory invitationFactory = new SimpleClientHttpRequestFactory();
-        invitationFactory.setConnectTimeout((int) INVITATION_CONNECT_TIMEOUT.toMillis());
-        invitationFactory.setReadTimeout((int) INVITATION_READ_TIMEOUT.toMillis());
-
-        this.invitationClient = RestClient.builder()
-                .baseUrl(properties.getBaseUrl())
-                .requestFactory(invitationFactory)
                 .defaultHeader(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE)
                 .defaultHeader(HEADER_SERVICE_TOKEN, properties.getServiceToken())
                 .build();
@@ -211,32 +156,8 @@ public class AiServiceClient {
         return chatClient.search(request);
     }
 
-    /**
-     * 探测 AI 服务与模型配置状态（首页状态徽章用）。
-     * <p>
-     * 走 {@link #probeClient}（短超时），失败抛异常，由调用方兜底转「离线」——
-     * 这个接口存在的意义就是<b>不让首页被慢的 AI 服务拖垮</b>。
-     *
-     * @throws BizException AI_SERVICE_TIMEOUT / AI_SERVICE_ERROR
-     */
-    public StatusData status() {
-        try {
-            AiEnvelope<StatusData> envelope = probeClient.get()
-                    .uri(PATH_STATUS)
-                    .header(HEADER_TRACE_ID, currentTraceId())
-                    .header(HEADER_USER_ID, currentUserId())
-                    .retrieve()
-                    .body(new ParameterizedTypeReference<>() {
-                    });
-            if (envelope == null || envelope.code() == null || envelope.code() != 0 || envelope.data() == null) {
-                throw new BizException(ErrorCode.AI_SERVICE_ERROR, "AI 服务状态响应异常");
-            }
-            return envelope.data();
-        } catch (ResourceAccessException e) {
-            throw new BizException(ErrorCode.AI_SERVICE_TIMEOUT, "AI 服务不可用");
-        } catch (RestClientException e) {
-            throw new BizException(ErrorCode.AI_SERVICE_ERROR, "AI 服务状态读取失败");
-        }
+    public AiStatus status() {
+        return platformClient.status();
     }
 
     /** 流式对话委托给 Chat 域 client。 */
@@ -284,34 +205,8 @@ public class AiServiceClient {
         return calendarClient.extractInvitation(request);
     }
 
-    /**
-     * 当前<b>真正生效</b>的 AI 配置快照（管理端「当前生效」展示用）。
-     * <p>
-     * ★ <b>这是转发，不是计算</b>：生效规则是 Python 侧的
-     * {@code ai_config.get()}（{@code 缓存优先，没有就回退 .env}），
-     * 而且 .env 里的模型名只有 Python 看得见。Java 这边<b>不要</b>拿
-     * {@code sys_ai_model} 自己算一遍 —— 两套逻辑必然漂移，
-     * 而这种漂移最难查（两边都觉得自己对）。
-     * <p>
-     * ★ 解决的两个「管理端看不出来」的坑：
-     * <ol>
-     *   <li>某个用途有多条配置但都没勾默认时，实际生效的是 <b>id 最大</b>的那条；</li>
-     *   <li>某个用途一条都没配时，实际走 <b>.env</b>，管理端完全看不到。</li>
-     * </ol>
-     * 这两种情况下列表都答不出「到底在用什么」，只能去翻
-     * {@code ai_usage_record.model_name}。
-     * <p>
-     * ⚠️ 响应里<b>不含任何 api_key</b>，只有 {@code hasKey} 布尔。
-     * <p>
-     * ⚠️ 走 {@link #configClient}（5 秒），不是 660 秒的主客户端。
-     *
-     * @throws BizException AI_SERVICE_ERROR / AI_SERVICE_TIMEOUT（Python 没起来时）
-     */
-    public EffectiveConfigData effectiveConfig() {
-        AiEnvelope<EffectiveConfigData> envelope = get(configClient, PATH_CONFIG_EFFECTIVE,
-                new ParameterizedTypeReference<>() {
-                });
-        return envelope.data();
+    public EffectiveConfigResponse effectiveConfig() {
+        return platformClient.effectiveConfig();
     }
 
     // ---------- 内部 ----------
@@ -507,36 +402,6 @@ public class AiServiceClient {
     }
 
     // ---------- 状态探测 ----------
-
-    public record StatusData(Boolean llmConfigured, String configSource) {
-    }
-
-    // ---------- 职位 JD 解析 ----------
-
-    public record EffectiveConfigData(List<SceneConfig> scenes,
-                                      String refreshedAt,
-                                      String lastError) {
-    }
-
-    /**
-     * 单个用途的生效配置。
-     * <p>
-     * ⚠️ 只有 {@code hasKey} 布尔，<b>没有 apiKey</b> —— Python 侧也不返回，
-     * 这里当然也就没有可接的字段。别为了「方便排查」去加一个。
-     *
-     * @param scene   CHAT / EMBEDDING / RERANK
-     * @param model   生效的模型名；空串表示「未配置」（RERANK 没有 .env 兜底）
-     * @param source  {@code java} = 来自管理端配置；{@code env} = 回退 .env
-     * @param baseUrl 生效的 base url
-     * @param hasKey  有没有可用的 Key
-     */
-    @JsonIgnoreProperties(ignoreUnknown = true)
-    public record SceneConfig(String scene,
-                              String model,
-                              String source,
-                              String baseUrl,
-                              Boolean hasKey) {
-    }
 
     // ---------- Agent 动态工具探测 / 测试 / 热刷新 ----------
 
