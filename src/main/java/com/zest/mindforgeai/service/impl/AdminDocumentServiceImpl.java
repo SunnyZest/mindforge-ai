@@ -1,5 +1,9 @@
 package com.zest.mindforgeai.service.impl;
 
+import com.zest.mindforgeai.client.ai.calendar.dto.InvitationExtractRequest;
+import com.zest.mindforgeai.client.ai.calendar.dto.InvitationExtractResponse;
+import com.zest.mindforgeai.client.ai.calendar.dto.InvitationExtractedEvent;
+import com.zest.mindforgeai.client.ai.calendar.dto.UrlExtractResponse;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.metadata.IPage;
@@ -242,7 +246,7 @@ public class AdminDocumentServiceImpl implements AdminDocumentService {
         }
 
         log.info("[method=importUrl] 管理端开始抓取网页导入知识库 kbId={} url={}", knowledgeBaseId, url);
-        AiServiceClient.UrlExtractData extractData = aiServiceClient.extractUrl(url);
+        UrlExtractResponse extractData = aiServiceClient.extractUrl(url);
         if (extractData == null || !StringUtils.hasText(extractData.content())) {
             throw new BizException(ErrorCode.SYSTEM_ERROR, "未能从指定 URL 提取到有效正文");
         }

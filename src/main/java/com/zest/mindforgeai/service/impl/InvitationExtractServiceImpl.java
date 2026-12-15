@@ -1,5 +1,9 @@
 package com.zest.mindforgeai.service.impl;
 
+import com.zest.mindforgeai.client.ai.calendar.dto.InvitationExtractRequest;
+import com.zest.mindforgeai.client.ai.calendar.dto.InvitationExtractResponse;
+import com.zest.mindforgeai.client.ai.calendar.dto.InvitationExtractedEvent;
+import com.zest.mindforgeai.client.ai.calendar.dto.UrlExtractResponse;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.zest.mindforgeai.client.AiServiceClient;
 import com.zest.mindforgeai.common.constant.AiQuotaScene;
@@ -157,7 +161,7 @@ public class InvitationExtractServiceImpl implements InvitationExtractService {
         aiQuotaService.consume(AiQuotaScene.INVITATION_EXTRACT, userId);
         checkQuota(userId);
 
-        AiServiceClient.InvitationExtractData data = invokeAiExtract(userId, byFile, fileType, text, dto.getContentBase64());
+        InvitationExtractResponse data = invokeAiExtract(userId, byFile, fileType, text, dto.getContentBase64());
         String sourceText = resolveAndValidateSourceText(userId, byFile, text, data);
 
         Stats stats = new Stats();
@@ -170,11 +174,11 @@ public class InvitationExtractServiceImpl implements InvitationExtractService {
         return InvitationExtractVO.of(events, countChars(sourceText), warning);
     }
 
-    private AiServiceClient.InvitationExtractData invokeAiExtract(Long userId, boolean byFile,
+    private InvitationExtractResponse invokeAiExtract(Long userId, boolean byFile,
                                                                    String fileType, String text,
                                                                    String contentBase64) {
         return aiServiceClient.extractInvitation(
-                new AiServiceClient.InvitationExtractRequest(
+                new InvitationExtractRequest(
                         String.valueOf(userId),
                         text,
                         fileType,
@@ -182,7 +186,7 @@ public class InvitationExtractServiceImpl implements InvitationExtractService {
     }
 
     private String resolveAndValidateSourceText(Long userId, boolean byFile, String text,
-                                                AiServiceClient.InvitationExtractData data) {
+                                                InvitationExtractResponse data) {
         String sourceText = byFile ? data.sourceText() : text;
         if (!StringUtils.hasText(sourceText)) {
             log.error("[method=extract] 邀约抽取没有拿到原文，无法做证据校验 userId={} byFile={}", userId, byFile);
@@ -192,15 +196,15 @@ public class InvitationExtractServiceImpl implements InvitationExtractService {
     }
 
     private List<ExtractedJobEventVO> processExtractedEvents(Long userId,
-                                                             List<AiServiceClient.ExtractedEvent> rawEvents,
+                                                             List<InvitationExtractedEvent> rawEvents,
                                                              String sourceText,
                                                              Stats stats) {
         String normalizedSource = normalizeForMatch(sourceText);
         List<Job> jobs = loadJobs(userId);
         List<ExtractedJobEventVO> events = new ArrayList<>();
-        List<AiServiceClient.ExtractedEvent> candidates = rawEvents == null ? List.of() : rawEvents;
+        List<InvitationExtractedEvent> candidates = rawEvents == null ? List.of() : rawEvents;
 
-        for (AiServiceClient.ExtractedEvent raw : candidates) {
+        for (InvitationExtractedEvent raw : candidates) {
             if (events.size() >= MAX_EVENTS) {
                 log.warn("[method=extract] 邀约抽取返回超过限制已截断 userId={} maxEvents={}", userId, MAX_EVENTS);
                 stats.truncatedEvents = true;
@@ -215,7 +219,7 @@ public class InvitationExtractServiceImpl implements InvitationExtractService {
 
     // ---------- 单条转换 ----------
 
-    private ExtractedJobEventVO toVO(AiServiceClient.ExtractedEvent raw,
+    private ExtractedJobEventVO toVO(InvitationExtractedEvent raw,
                                      String normalizedSource,
                                      List<Job> jobs,
                                      Stats stats) {

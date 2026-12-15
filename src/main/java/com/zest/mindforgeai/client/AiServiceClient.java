@@ -30,6 +30,10 @@ import com.zest.mindforgeai.client.ai.job.dto.JobParseResponse;
 import com.zest.mindforgeai.client.ai.salary.AiSalaryClient;
 import com.zest.mindforgeai.client.ai.salary.dto.SalaryEstimateRequest;
 import com.zest.mindforgeai.client.ai.salary.dto.SalaryEstimateResponse;
+import com.zest.mindforgeai.client.ai.calendar.AiCalendarClient;
+import com.zest.mindforgeai.client.ai.calendar.dto.InvitationExtractRequest;
+import com.zest.mindforgeai.client.ai.calendar.dto.InvitationExtractResponse;
+import com.zest.mindforgeai.client.ai.calendar.dto.UrlExtractResponse;
 import com.zest.mindforgeai.common.constant.ErrorCode;
 import com.zest.mindforgeai.common.context.TraceIdHolder;
 import com.zest.mindforgeai.common.exception.BizException;
@@ -127,6 +131,7 @@ public class AiServiceClient {
     private final AiInterviewClient interviewClient;
     private final AiJobClient jobClient;
     private final AiSalaryClient salaryClient;
+    private final AiCalendarClient calendarClient;
 
     public AiServiceClient(AiServiceProperties properties,
                            ObjectMapper objectMapper,
@@ -134,7 +139,8 @@ public class AiServiceClient {
                            AiResumeClient resumeClient,
                            AiInterviewClient interviewClient,
                            AiJobClient jobClient,
-                           AiSalaryClient salaryClient) {
+                           AiSalaryClient salaryClient,
+                           AiCalendarClient calendarClient) {
         this.properties = properties;
         this.objectMapper = objectMapper;
         this.chatClient = chatClient;
@@ -142,6 +148,7 @@ public class AiServiceClient {
         this.interviewClient = interviewClient;
         this.jobClient = jobClient;
         this.salaryClient = salaryClient;
+        this.calendarClient = calendarClient;
 
         SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
         factory.setConnectTimeout((int) properties.getConnectTimeout().toMillis());
@@ -269,38 +276,12 @@ public class AiServiceClient {
         return interviewClient.buildReport(request);
     }
 
-    /**
-     * 网页正文提取（基于 Python 原生 trafilatura 工具）。
-     */
-    public UrlExtractData extractUrl(String url) {
-        AiEnvelope<UrlExtractData> envelope = post(PATH_URL_EXTRACT, new UrlExtractRequest(url),
-                new ParameterizedTypeReference<>() {
-                });
-        return envelope.data();
+    public UrlExtractResponse extractUrl(String url) {
+        return calendarClient.extractUrl(url);
     }
 
-    /**
-     * 从面试邀约原文里抽日程（HR 发来的邮件 / 微信邀面词 / 截图 / PDF）。
-     * <p>
-     * ★ <b>Python 只负责「抽」，不负责「判」</b>：每个字段都带 {@code evidence}
-     * （支撑该值的原文片段），证据校验、枚举钳制、职位匹配全在 Java 这边做
-     * （见 {@code InvitationExtractServiceImpl}）。这样模型不听话也不会把脏数据
-     * 塞到用户面前 —— 校验逻辑在能被单测覆盖的地方。
-     * <p>
-     * ⚠️ <b>必须回传 {@code sourceText}</b>：{@code source=FILE} 时 Java 手上没有原文
-     * （PDF / DOCX / 图片都只有 Python 能解析），没有原文就没法做证据校验。
-     * 所以 Python 侧要把提取出来的正文一起回传，<b>但它不会返回给前端</b>。
-     * <p>
-     * ⚠️ 走 {@link #invitationClient}（115 秒），<b>不是</b> 660 秒的主客户端。
-     *
-     * @throws BizException AI_SERVICE_ERROR / AI_SERVICE_TIMEOUT，
-     *                      或由 Python 侧错误码翻译而来（如 42201 文件读不出文字）
-     */
-    public InvitationExtractData extractInvitation(InvitationExtractRequest request) {
-        AiEnvelope<InvitationExtractData> envelope = post(invitationClient, PATH_INVITATION_EXTRACT,
-                request, new ParameterizedTypeReference<>() {
-                });
-        return envelope.data();
+    public InvitationExtractResponse extractInvitation(InvitationExtractRequest request) {
+        return calendarClient.extractInvitation(request);
     }
 
     /**
@@ -532,86 +513,6 @@ public class AiServiceClient {
 
     // ---------- 职位 JD 解析 ----------
 
-    public record UrlExtractRequest(String url) {
-    }
-
-    @JsonIgnoreProperties(ignoreUnknown = true)
-    public record UrlExtractData(String url, String title, String content, Integer charCount) {
-    }
-
-    // ---------- 面试邀约抽取 ----------
-
-    /**
-     * 邀约抽取入参。
-     * <p>
-     * ★ {@code text} 与 {@code fileType} + {@code contentBase64} <b>二选一</b>：
-     * 粘贴文本时只填前者，上传文件时只填后者。Python 侧按哪个非空走哪条解析路径。
-     * <p>
-     * {@code userId} 只用于 Python 侧的用量记账，不参与抽取本身。
-     */
-    public record InvitationExtractRequest(String userId,
-                                           String text,
-                                           String fileType,
-                                           String contentBase64) {
-    }
-
-    /**
-     * 邀约抽取结果。
-     * <p>
-     * ⚠️ {@code sourceText} 是<b>解析后的正文</b>（文件输入时 Java 手上没有，
-     * 只能由 Python 回传），Java 用它做证据校验，<b>不返回给前端</b>。
-     *
-     * @param events    抽出的候选日程，可能是空数组
-     * @param truncated 原文过长被截断时为 true
-     */
-    @JsonIgnoreProperties(ignoreUnknown = true)
-    public record InvitationExtractData(String sourceText,
-                                        List<ExtractedEvent> events,
-                                        Boolean truncated) {
-    }
-
-    /**
-     * 单条候选日程。
-     * <p>
-     * ★ <b>所有字段都可为 null</b>，null = 原文没写，Python 侧<b>禁止填默认值</b>
-     * （「面试」两个字不等于技术一面）。
-     * <p>
-     * ★ {@code evidence} 是「字段名 → 支撑该值的原文片段」。Java 侧会逐项校验
-     * {@code 原文.contains(片段)}，不过的字段直接丢弃 —— 所以这里的字段
-     * 不是「模型说了算」，只是「模型的说法」。
-     */
-    @JsonIgnoreProperties(ignoreUnknown = true)
-    public record ExtractedEvent(String title,
-                                 String companyName,
-                                 String positionName,
-                                 String eventType,
-                                 String eventAt,
-                                 Boolean eventAtDerived,
-                                 Integer durationMinutes,
-                                 String eventMode,
-                                 String location,
-                                 String meetingUrl,
-                                 String interviewer,
-                                 String note,
-                                 Map<String, String> evidence) {
-    }
-
-    // ---------- AI 配置快照 ----------
-
-    /**
-     * 当前生效的 AI 配置（Python 侧 {@code ai_config.snapshot()} 的原样结构）。
-     * <p>
-     * ⚠️ {@code refreshedAt} 是 <b>ISO 带时区</b>的字符串（{@code +08:00}），
-     * 刻意当 {@code String} 透传而不转 {@code OffsetDateTime} ——
-     * 它是给人看的「上次同步时间」，转一道只会多一次格式化，
-     * 而且全局时间格式约定（{@code yyyy-MM-ddTHH:mm:ss}）不带偏移，
-     * 把偏移吃掉反而丢信息。
-     *
-     * @param scenes      每个用途一条，<b>没配的也会出现</b>（{@code source = "env"}）
-     * @param refreshedAt 上一次成功拉取 Java 配置的时间；从没成功过为 null
-     * @param lastError   上一次拉取失败的原因，成功时 null
-     */
-    @JsonIgnoreProperties(ignoreUnknown = true)
     public record EffectiveConfigData(List<SceneConfig> scenes,
                                       String refreshedAt,
                                       String lastError) {

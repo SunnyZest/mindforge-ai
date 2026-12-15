@@ -1,5 +1,9 @@
 package com.zest.mindforgeai.api;
 
+import com.zest.mindforgeai.client.ai.calendar.dto.InvitationExtractRequest;
+import com.zest.mindforgeai.client.ai.calendar.dto.InvitationExtractResponse;
+import com.zest.mindforgeai.client.ai.calendar.dto.InvitationExtractedEvent;
+import com.zest.mindforgeai.client.ai.calendar.dto.UrlExtractResponse;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.zest.mindforgeai.client.AiServiceClient;
 import com.zest.mindforgeai.support.AbstractApiTest;
@@ -281,7 +285,7 @@ class InvitationExtractApiTest extends AbstractApiTest {
     // ---------- 空结果与文件输入 ----------    @Test
     @DisplayName("原文里没有日程时返回空数组并给出提示，而不是报错")
     void emptyEventsReturnsHint() {
-        stub(new AiServiceClient.InvitationExtractData(INVITATION_TEXT, List.of(), false));
+        stub(new InvitationExtractResponse(INVITATION_TEXT, List.of(), false));
 
         ApiResult result = extractText(INVITATION_TEXT).assertSuccess();
 
@@ -293,7 +297,7 @@ class InvitationExtractApiTest extends AbstractApiTest {
     @Test
     @DisplayName("文件输入时 Python 没回传原文 → 证据闸失效，直接报错而不是放行")
     void fileSourceWithoutSourceTextFails() {
-        stub(new AiServiceClient.InvitationExtractData(null, List.of(), false));
+        stub(new InvitationExtractResponse(null, List.of(), false));
 
         post(PATH, token, Map.of(
                 "source", "FILE",
@@ -321,7 +325,7 @@ class InvitationExtractApiTest extends AbstractApiTest {
     @Test
     @DisplayName("每小时超过 20 次被拒绝")
     void quotaExceeded() {
-        stub(new AiServiceClient.InvitationExtractData(INVITATION_TEXT, List.of(), false));
+        stub(new InvitationExtractResponse(INVITATION_TEXT, List.of(), false));
         redis.opsForValue().set("mf:invitation:extract:u:" + userId(USER_NAME), "20");
 
         extractText(INVITATION_TEXT).assertCode(42901);
@@ -333,13 +337,13 @@ class InvitationExtractApiTest extends AbstractApiTest {
         return post(PATH, token, Map.of("source", "TEXT", "text", text));
     }
 
-    private void stub(AiServiceClient.InvitationExtractData data) {
+    private void stub(InvitationExtractResponse data) {
         when(aiServiceClient.extractInvitation(any())).thenReturn(data);
     }
 
     /** 常用形态：原文就是 {@link #INVITATION_TEXT}，只是候选日程不同 */
-    private void stub(AiServiceClient.ExtractedEvent... events) {
-        stub(new AiServiceClient.InvitationExtractData(INVITATION_TEXT, List.of(events), false));
+    private void stub(InvitationExtractedEvent... events) {
+        stub(new InvitationExtractResponse(INVITATION_TEXT, List.of(events), false));
     }
 
     private long insertJob(String companyName, String title) {
@@ -358,12 +362,12 @@ class InvitationExtractApiTest extends AbstractApiTest {
      * 和真实返回的形状一致。
      */
     /** 只关心会议链接与面试官的形态：其余字段为空，证据只给 title */
-    private AiServiceClient.ExtractedEvent withMeetingUrl(String url) {
-        return new AiServiceClient.ExtractedEvent("技术一面", null, null, null, null, false,
+    private InvitationExtractedEvent withMeetingUrl(String url) {
+        return new InvitationExtractedEvent("技术一面", null, null, null, null, false,
                 null, null, null, url, "李老师", null, Map.of("title", "技术一面"));
     }
 
-    private AiServiceClient.ExtractedEvent extracted(String title,                                                     String companyName,
+    private InvitationExtractedEvent extracted(String title,                                                     String companyName,
                                                      String positionName,
                                                      String eventType,
                                                      String eventAt,
@@ -372,7 +376,7 @@ class InvitationExtractApiTest extends AbstractApiTest {
                                                      String eventMode,
                                                      String location,
                                                      Map<String, String> evidence) {
-        return new AiServiceClient.ExtractedEvent(title, companyName, positionName, eventType,
+        return new InvitationExtractedEvent(title, companyName, positionName, eventType,
                 eventAt, eventAtDerived, durationMinutes, eventMode, location,
                 null, null, null, evidence);
     }

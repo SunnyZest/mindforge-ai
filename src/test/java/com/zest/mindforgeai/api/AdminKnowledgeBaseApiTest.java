@@ -1,5 +1,9 @@
 package com.zest.mindforgeai.api;
 
+import com.zest.mindforgeai.client.ai.calendar.dto.InvitationExtractRequest;
+import com.zest.mindforgeai.client.ai.calendar.dto.InvitationExtractResponse;
+import com.zest.mindforgeai.client.ai.calendar.dto.InvitationExtractedEvent;
+import com.zest.mindforgeai.client.ai.calendar.dto.UrlExtractResponse;
 import com.zest.mindforgeai.client.AiServiceClient;
 import com.zest.mindforgeai.support.AbstractApiTest;
 import com.zest.mindforgeai.support.ApiResult;
@@ -67,7 +71,7 @@ class AdminKnowledgeBaseApiTest extends AbstractApiTest {
         // 2. Mock 提取工具返回
         String sampleUrl = "https://example.com/java-basics";
         when(aiServiceClient.extractUrl(sampleUrl)).thenReturn(
-                new AiServiceClient.UrlExtractData(
+                new UrlExtractResponse(
                         sampleUrl,
                         "Java 核心知识点",
                         "## Java 基础\n\nHashMap 底层采用数组加链表或红黑树实现。",
