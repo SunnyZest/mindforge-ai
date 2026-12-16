@@ -12,7 +12,11 @@ import com.zest.mindforgeai.support.ApiResult;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 
@@ -105,6 +109,61 @@ class JobApiTest extends AbstractApiTest {
 
         assertThat(jdbc.queryForObject("SELECT title FROM job WHERE id = ?", String.class, jobId))
                 .isEqualTo("改过的职位名");
+    }
+
+    // ---------- 奇怪输入 / 注入 ----------
+
+    @Test
+    @DisplayName("排序字段 SQL 注入 → 40001（白名单拒绝，不拼 SQL）")
+    void sortByInjectionIsRejected() {
+        String payload = "title; DROP TABLE job --";
+
+        get("/app/jobs?sortBy=" + urlEncode(payload), token)
+                .assertCode(ErrorCode.PARAM_INVALID.getCode());
+
+        // 表还在，说明注入串没有被执行
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM job", Long.class))
+                .isGreaterThanOrEqualTo(1L);
+    }
+
+    @Test
+    @DisplayName("关键词里的 SQL 注入按字面量处理，不会绕过条件")
+    void keywordInjectionIsLiteral() {
+        ApiResult result = get("/app/jobs?keyword=" + urlEncode("' OR 1=1 --"), token)
+                .assertSuccess();
+
+        assertThat(result.data().path("total").asLong()).isZero();
+    }
+
+    @Test
+    @DisplayName("关键词 % 被转义，不会变成全表匹配")
+    void percentWildcardIsEscaped() {
+        ApiResult result = get("/app/jobs?keyword=%25", token).assertSuccess();
+
+        assertThat(result.data().path("total").asLong()).isZero();
+    }
+
+    @ParameterizedTest(name = "标题按字面量落库：{0}")
+    @ValueSource(strings = {
+            "' OR 1=1 --",
+            "1; DROP TABLE job; --",
+            "<script>alert(1)</script>",
+            "../../etc/passwd",
+            "emoji 😀 与中文",
+            "%_\\"
+    })
+    @DisplayName("奇怪但合法的标题原样落库，不解释成代码")
+    void weirdTitlesAreStoredLiterally(String payload) {
+        long id = post("/app/jobs", token, Map.of(
+                "title", payload,
+                "jobDescription", "x")).assertSuccess().longId();
+
+        assertThat(jdbc.queryForObject("SELECT title FROM job WHERE id = ?", String.class, id))
+                .isEqualTo(payload);
+    }
+
+    private String urlEncode(String value) {
+        return URLEncoder.encode(value, StandardCharsets.UTF_8);
     }
 
     // ---------- 解析 ----------
