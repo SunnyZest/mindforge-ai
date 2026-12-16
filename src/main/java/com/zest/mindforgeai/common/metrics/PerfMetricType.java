@@ -10,5 +10,8 @@ public enum PerfMetricType {
     ASYNC_TASK,
 
     /** 用户端关键 HTTP 接口 */
-    HTTP_API
+    HTTP_API,
+
+    /** MyBatis Mapper 语句（不含指标自身的落库/查询） */
+    SQL
 }

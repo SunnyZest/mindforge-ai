@@ -73,7 +73,7 @@ class AdminMetricsApiTest extends AbstractApiTest {
         ApiResult result = super.get(PATH + "/summary", loginAsAdmin())
                 .assertSuccess().assertCamelCase();
 
-        assertThat(result.data()).hasSize(3);
+        assertThat(result.data()).hasSize(4);
         for (var item : result.data()) {
             assertThat(item.path("requests").asLong()).isZero();
             assertThat(item.path("successRate").asDouble()).isZero();
@@ -98,6 +98,7 @@ class AdminMetricsApiTest extends AbstractApiTest {
         ApiResult result = super.get(PATH + "/summary", loginAsAdmin())
                 .assertSuccess().assertCamelCase();
 
+        assertThat(result.data()).hasSize(4);
         var ai = result.data().get(0);
         assertThat(ai.path("type").asText()).isEqualTo("AI_CALL");
         assertThat(ai.path("requests").asLong()).isEqualTo(3);
@@ -133,6 +134,23 @@ class AdminMetricsApiTest extends AbstractApiTest {
         assertThat(result.data().get(0).path("failedCount").asLong()).isEqualTo(1);
         assertThat(result.data().get(1).path("name").asText()).isEqualTo("RESUMES_PARSE");
         assertThat(result.data().get(1).path("requests").asLong()).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("SQL 维度：按 Mapper 语句聚合")
+    void sqlBreakdown() {
+        insertBucket("SQL", "com.zest.mindforgeai.mapper.ResumeMapper.selectById",
+                5, 3, 0, 300, 150,
+                histogram(PerfHistogram.bucketIndex(150), 3, 0, 0));
+
+        ApiResult result = super.get(PATH + "/breakdown?type=SQL", loginAsAdmin())
+                .assertSuccess().assertCamelCase();
+
+        assertThat(result.data()).hasSize(1);
+        assertThat(result.data().get(0).path("name").asText())
+                .isEqualTo("com.zest.mindforgeai.mapper.ResumeMapper.selectById");
+        assertThat(result.data().get(0).path("requests").asLong()).isEqualTo(3);
+        assertThat(result.data().get(0).path("avgDurationMs").asLong()).isEqualTo(100);
     }
 
     // ---------- 趋势 ----------
