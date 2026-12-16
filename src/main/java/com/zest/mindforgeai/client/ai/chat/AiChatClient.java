@@ -72,13 +72,57 @@ public class AiChatClient {
     public void chatStream(ChatRequest request, ChatStreamHandler handler) {
         long start = System.nanoTime();
         boolean success = false;
+        boolean[] firstDeltaSeen = {false};
+        ChatStreamHandler timedHandler = new ChatStreamHandler() {
+            @Override
+            public void onSources(List<RagSource> sources, boolean hasContext, boolean contextTruncated) {
+                handler.onSources(sources, hasContext, contextTruncated);
+            }
+
+            @Override
+            public void onToolCall(String callId, String toolName, String displayName,
+                                   String toolType, Map<String, Object> arguments, Integer step) {
+                handler.onToolCall(callId, toolName, displayName, toolType, arguments, step);
+            }
+
+            @Override
+            public void onToolResult(String callId, String toolName, String displayName,
+                                     boolean success, int durationMs, String summary, Integer step) {
+                handler.onToolResult(callId, toolName, displayName, success, durationMs, summary, step);
+            }
+
+            @Override
+            public void onDelta(String text) {
+                if (!firstDeltaSeen[0]) {
+                    firstDeltaSeen[0] = true;
+                    perfMetrics.recordAiTtft(PATH_CHAT_STREAM,
+                            (System.nanoTime() - start) / 1_000_000);
+                }
+                handler.onDelta(text);
+            }
+
+            @Override
+            public void onDone(String answer, boolean hasAnswer) {
+                handler.onDone(answer, hasAnswer);
+            }
+
+            @Override
+            public void onDone(String answer, boolean hasAnswer, List<ToolTraceItem> toolTrace) {
+                handler.onDone(answer, hasAnswer, toolTrace);
+            }
+
+            @Override
+            public void onError(int code, String message) {
+                handler.onError(code, message);
+            }
+        };
         try {
             Boolean streamOk = restClients.main().post()
                     .uri(PATH_CHAT_STREAM)
                     .header(HEADER_TRACE_ID, callExecutor.currentTraceId())
                     .header(HEADER_USER_ID, callExecutor.currentUserId())
                     .body(request)
-                    .exchange((req, res) -> readSseStream(res, handler));
+                    .exchange((req, res) -> readSseStream(res, timedHandler));
             success = Boolean.TRUE.equals(streamOk);
 
         } catch (BizException e) {

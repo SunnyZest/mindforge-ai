@@ -73,7 +73,7 @@ class AdminMetricsApiTest extends AbstractApiTest {
         ApiResult result = super.get(PATH + "/summary", loginAsAdmin())
                 .assertSuccess().assertCamelCase();
 
-        assertThat(result.data()).hasSize(4);
+        assertThat(result.data()).hasSize(6);
         for (var item : result.data()) {
             assertThat(item.path("requests").asLong()).isZero();
             assertThat(item.path("successRate").asDouble()).isZero();
@@ -98,7 +98,7 @@ class AdminMetricsApiTest extends AbstractApiTest {
         ApiResult result = super.get(PATH + "/summary", loginAsAdmin())
                 .assertSuccess().assertCamelCase();
 
-        assertThat(result.data()).hasSize(4);
+        assertThat(result.data()).hasSize(6);
         var ai = result.data().get(0);
         assertThat(ai.path("type").asText()).isEqualTo("AI_CALL");
         assertThat(ai.path("requests").asLong()).isEqualTo(3);

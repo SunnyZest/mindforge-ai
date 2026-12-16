@@ -13,5 +13,11 @@ public enum PerfMetricType {
     HTTP_API,
 
     /** MyBatis Mapper 语句（不含指标自身的落库/查询） */
-    SQL
+    SQL,
+
+    /** 流式对话首 token 延迟（TTFT） */
+    AI_TTFT,
+
+    /** 异步长任务在队列中的等待耗时 */
+    ASYNC_QUEUE
 }

@@ -48,6 +48,15 @@ public class PerfMetricsRecorder {
         record(PerfMetricType.ASYNC_TASK, taskType, durationMs, success);
     }
 
+    public void recordAsyncQueueWait(String taskType, long durationMs) {
+        record(PerfMetricType.ASYNC_QUEUE, taskType, durationMs, true);
+    }
+
+    /** 流式对话首个内容 token 的等待时间。 */
+    public void recordAiTtft(String path, long durationMs) {
+        record(PerfMetricType.AI_TTFT, AiSceneNameResolver.fromPath(path), durationMs, true);
+    }
+
     public void recordHttp(String method, String pattern, long durationMs, boolean success) {
         String name = StringUtils.hasText(pattern)
                 ? (StringUtils.hasText(method) ? method.trim() : "HTTP") + " " + pattern.trim()

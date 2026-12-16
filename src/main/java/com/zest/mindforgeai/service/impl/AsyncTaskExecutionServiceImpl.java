@@ -90,6 +90,7 @@ public class AsyncTaskExecutionServiceImpl implements AsyncTaskExecutionService 
                 log.info("[method=execute] 任务在排队期间已被取消，跳过执行 taskId={}", taskId);
                 return;
             }
+            recordQueueWait(taskId, taskType);
             syncUserAiTaskStart(taskId, userId, taskType, bizId);
             updateStage(taskId, "PREPARING", 10, "任务已启动，正在准备运行环境...");
             Object resultObj = dispatchBusiness(taskType, bizId, params, taskId);
@@ -119,6 +120,20 @@ public class AsyncTaskExecutionServiceImpl implements AsyncTaskExecutionService 
                         (System.nanoTime() - start) / 1_000_000, outcome);
             }
             broadcaster.complete(taskId);
+        }
+    }
+
+    /** 排队耗时 = 真正开始执行的时间 - 任务提交时间。 */
+    private void recordQueueWait(String taskId, String taskType) {
+        try {
+            SysAsyncTask task = taskMapper.selectById(taskId);
+            if (task != null && task.getCreatedAt() != null) {
+                long waitMs = Math.max(0,
+                        Duration.between(task.getCreatedAt(), LocalDateTime.now()).toMillis());
+                perfMetrics.recordAsyncQueueWait(taskType, waitMs);
+            }
+        } catch (Exception e) {
+            log.debug("[method=execute] 记录排队耗时失败 taskId={}：{}", taskId, e.getMessage());
         }
     }
 
