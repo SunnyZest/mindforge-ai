@@ -328,6 +328,14 @@
                     <threshold>Medium</threshold>
                     <excludeFilterFile>${project.basedir}/config/spotbugs-exclude.xml</excludeFilterFile>
                     <failOnError>true</failOnError>
+                    <!--
+                        只出 XML，不出 HTML 站点报告。
+                        HTML 报告会让插件去仓库解析父 POM 的 site descriptor；
+                        Spring Boot 父 POM 本身没有该描述符，正常情况下是 404，
+                        但 GitHub Actions 共享出口经常被 Maven Central 限流成 429：
+                        404 可忽略，429 会直接把构建打挂 —— 测试全过也失败。
+                    -->
+                    <htmlOutput>false</htmlOutput>
                     <xmlOutput>true</xmlOutput>
                 </configuration>
                 <executions>

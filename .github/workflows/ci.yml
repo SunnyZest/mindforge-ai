@@ -72,7 +72,13 @@ jobs:
             "CREATE DATABASE IF NOT EXISTS mindforge_test DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;"
 
       - name: 构建 + 测试 + SpotBugs + JaCoCo
-        run: mvn -B -ntp verify
+        # GitHub Actions 共享出口会被 Maven Central 限流（429）。
+        # SpotBugs 已在 pom 里关掉 HTML 报告，here 再加 HTTP 重试，避免偶发拉包失败把构建打挂。
+        run: >
+          mvn -B -ntp verify
+          -Dmaven.wagon.http.retryHandler.count=3
+          -Dmaven.wagon.http.retryHandler.requestSentEnabled=true
+          -Daether.connector.http.retryHandler.count=3
 
       - name: 上传测试与静态检查报告
         if: always()
