@@ -52,8 +52,9 @@ public final class PerfHistogram {
             return 0;
         }
         long total = 0;
-        for (long count : successCounts) {
-            total += Math.max(0, count);
+        // 传入的可能是 24 元素完整直方图；分位数只看前 12 个成功桶
+        for (int i = 0; i < successCounts.length && i < BUCKET_COUNT; i++) {
+            total += Math.max(0, successCounts[i]);
         }
         if (total == 0) {
             return 0;

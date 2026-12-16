@@ -32,6 +32,17 @@ class PerfHistogramTest {
     }
 
     @Test
+    @DisplayName("失败桶不计入成功分位数")
+    void percentileIgnoresFailureBuckets() {
+        long[] counts = PerfHistogram.empty();
+        counts[PerfHistogram.bucketIndex(2_000)] = 2;
+        counts[PerfHistogram.BUCKET_COUNT + PerfHistogram.bucketIndex(30_000)] = 100;
+
+        assertThat(PerfHistogram.percentile(counts, 0.5)).isEqualTo(2_000);
+        assertThat(PerfHistogram.percentile(counts, 0.95)).isEqualTo(2_000);
+    }
+
+    @Test
     @DisplayName("空样本返回 0")
     void emptySamplesReturnZero() {
         assertThat(PerfHistogram.percentile(new long[PerfHistogram.BUCKET_COUNT], 0.95)).isZero();
