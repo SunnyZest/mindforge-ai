@@ -18,23 +18,15 @@ import com.zest.mindforgeai.common.constant.ErrorCode;
 import com.zest.mindforgeai.common.exception.BizException;
 import com.zest.mindforgeai.mapper.ChatMessageMapper;
 import com.zest.mindforgeai.mapper.ChatMessageToolTraceMapper;
-import com.zest.mindforgeai.mapper.ChatSourceMapper;
 import com.zest.mindforgeai.mapper.ConversationMapper;
-import com.zest.mindforgeai.mapper.DocumentChunkMapper;
-import com.zest.mindforgeai.mapper.DocumentMapper;
 import com.zest.mindforgeai.pojo.dto.RagFeedbackDTO;
 import com.zest.mindforgeai.pojo.dto.RagSearchDTO;
 import com.zest.mindforgeai.pojo.dto.SendMessageDTO;
 import com.zest.mindforgeai.pojo.entity.ChatMessage;
 import com.zest.mindforgeai.pojo.entity.ChatMessageToolTrace;
-import com.zest.mindforgeai.pojo.entity.ChatSource;
 import com.zest.mindforgeai.pojo.entity.Conversation;
-import com.zest.mindforgeai.pojo.entity.DocumentChunk;
-import com.zest.mindforgeai.pojo.entity.KnowledgeBase;
-import com.zest.mindforgeai.pojo.entity.Document;
 import com.zest.mindforgeai.pojo.vo.ChatToolTraceVO;
 import com.zest.mindforgeai.pojo.vo.RagSearchVO;
-import com.zest.mindforgeai.pojo.vo.SearchHitVO;
 import com.zest.mindforgeai.pojo.vo.SendMessageResultVO;
 import com.zest.mindforgeai.pojo.vo.SourceVO;
 import com.zest.mindforgeai.service.AuditService;
@@ -42,12 +34,12 @@ import com.zest.mindforgeai.service.AiQuotaService;
 import com.zest.mindforgeai.service.ChatService;
 import com.zest.mindforgeai.service.ConversationService;
 import com.zest.mindforgeai.service.KnowledgeBaseService;
+import com.zest.mindforgeai.service.support.chat.RagSourceResolver;
 import com.zest.mindforgeai.security.util.SecurityUtils;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
-import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -55,8 +47,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
-import java.util.stream.Collectors;
 
 /**
  * 对话与 RAG 实现。
@@ -73,10 +63,8 @@ public class ChatServiceImpl implements ChatService {
     private final AiServiceClient aiClient;
     private final ChatMessageMapper messageMapper;
     private final ChatMessageToolTraceMapper toolTraceMapper;
-    private final ChatSourceMapper sourceMapper;
-    private final DocumentMapper documentMapper;
-    private final DocumentChunkMapper chunkMapper;
     private final ConversationMapper conversationMapper;
+    private final RagSourceResolver ragSourceResolver;
     private final AuditService auditService;
     private final AiQuotaService aiQuotaService;
     private final ObjectMapper objectMapper;
@@ -86,10 +74,8 @@ public class ChatServiceImpl implements ChatService {
                            AiServiceClient aiClient,
                            ChatMessageMapper messageMapper,
                            ChatMessageToolTraceMapper toolTraceMapper,
-                           ChatSourceMapper sourceMapper,
-                           DocumentMapper documentMapper,
-                           DocumentChunkMapper chunkMapper,
                            ConversationMapper conversationMapper,
+                           RagSourceResolver ragSourceResolver,
                            AuditService auditService,
                            AiQuotaService aiQuotaService,
                            ObjectMapper objectMapper) {
@@ -98,10 +84,8 @@ public class ChatServiceImpl implements ChatService {
         this.aiClient = aiClient;
         this.messageMapper = messageMapper;
         this.toolTraceMapper = toolTraceMapper;
-        this.sourceMapper = sourceMapper;
-        this.documentMapper = documentMapper;
-        this.chunkMapper = chunkMapper;
         this.conversationMapper = conversationMapper;
+        this.ragSourceResolver = ragSourceResolver;
         this.auditService = auditService;
         this.aiQuotaService = aiQuotaService;
         this.objectMapper = objectMapper;
@@ -156,7 +140,7 @@ public class ChatServiceImpl implements ChatService {
         Long assistantId = saveMessage(conversationId, userId, ChatConstants.ROLE_ASSISTANT,
                 data.answer(), conversation.getModelName(), null);
         saveToolTraces(assistantId, toolTrace);
-        List<SourceVO> sources = saveSources(assistantId, data.sources());
+        List<SourceVO> sources = ragSourceResolver.saveSources(assistantId, data.sources());
 
         // ⑤ 会话的 updated_at 要更新，否则列表排序不对
         touchConversation(conversationId);
@@ -256,7 +240,7 @@ public class ChatServiceImpl implements ChatService {
             if (sources != null) {
                 collected.addAll(sources);
             }
-            handler.onSources(toSourceVOs(sources), hasContext, contextTruncated);
+            handler.onSources(ragSourceResolver.toSourceVOs(sources), hasContext, contextTruncated);
         }
 
         @Override
@@ -344,7 +328,7 @@ public class ChatServiceImpl implements ChatService {
                     ChatConstants.ROLE_ASSISTANT, answer, modelName,
                     null);
             saveToolTraces(assistantId, collectedTraces);
-            List<SourceVO> sources = saveSources(assistantId, collected);
+            List<SourceVO> sources = ragSourceResolver.saveSources(assistantId, collected);
             touchConversation(conversationId);
 
             log.info("[method=chatStream] 流式对话完成 conversationId={} 回答 {} 字，引用 {} 条，工具轨迹 {} 条",
@@ -432,80 +416,10 @@ public class ChatServiceImpl implements ChatService {
                 dto.getTopK(),
                 Boolean.TRUE.equals(dto.getEnableRerank())));
 
-        vo.setResults(toSearchHits(data.results()));
+        vo.setResults(ragSourceResolver.toSearchHits(data.results()));
         vo.setReranked(Boolean.TRUE.equals(data.reranked()));
         vo.setSearchedKbCount(effectiveKbIds.split(",").length);
         return vo;
-    }
-
-    /**
-     * 检索结果 → 搜索页的 VO。
-     * <p>
-     * 和 {@link #toSourceVOs} 的差别：<b>带正文</b>，并且带来源知识库名
-     * （跨库检索时必须知道这条来自哪个库）。
-     * <p>
-     * 与聊天引用一样，悬空引用（向量库有、MySQL 里分块已被重处理删掉）直接跳过 ——
-     * 总比让前端点进去报 404 好。
-     */
-    private List<SearchHitVO> toSearchHits(List<RagSource> sources) {
-        if (sources == null || sources.isEmpty()) {
-            return List.of();
-        }
-
-        List<Long> documentIds = extractDistinctDocumentIds(sources);
-        Map<Long, Document> docMap = loadDocumentsByIds(documentIds);
-        Map<String, Long> chunkIdMap = loadChunkIdMap(documentIds);
-        Map<Long, KnowledgeBase> kbMap = loadKnowledgeBases(docMap);
-
-        List<SearchHitVO> hits = new ArrayList<>(sources.size());
-        for (RagSource src : sources) {
-            SearchHitVO hit = buildSearchHit(src, docMap, chunkIdMap, kbMap);
-            if (hit != null) {
-                hits.add(hit);
-            }
-        }
-        return hits;
-    }
-
-    private SearchHitVO buildSearchHit(RagSource src,
-                                       Map<Long, Document> docMap,
-                                       Map<String, Long> chunkIdMap,
-                                       Map<Long, KnowledgeBase> kbMap) {
-        Long documentId = parseLong(src.documentId());
-        Document doc = documentId == null ? null : docMap.get(documentId);
-        if (doc == null) {
-            log.warn("[method=toSearchHits] 检索命中的文档不存在或已删除（documentId={}），已跳过", src.documentId());
-            return null;
-        }
-
-        Long chunkId = chunkIdMap.get(chunkKey(documentId, src.chunkIndex()));
-        if (chunkId == null) {
-            log.warn("[method=toSearchHits] 找不到对应的分块（documentId={} chunkIndex={}），已跳过",
-                    documentId, src.chunkIndex());
-            return null;
-        }
-
-        SearchHitVO hit = new SearchHitVO();
-        hit.setDocumentId(String.valueOf(documentId));
-        hit.setDocumentName(doc.getFileName());
-        hit.setChunkId(String.valueOf(chunkId));
-        hit.setChunkIndex(src.chunkIndex());
-        // 与聊天引用保持一致：pageNo 取 chunkIndex（分块序号即页码口径）
-        hit.setPageNo(src.chunkIndex());
-        hit.setContent(src.content());
-        hit.setScore(src.score());
-
-        KnowledgeBase kb = doc.getKnowledgeBaseId() == null ? null : kbMap.get(doc.getKnowledgeBaseId());
-        if (kb != null) {
-            hit.setKnowledgeBaseId(String.valueOf(kb.getId()));
-            hit.setKnowledgeBaseName(kb.getName());
-            hit.setFromSystemKb(Integer.valueOf(1).equals(kb.getIsSystem()));
-        } else if (doc.getKnowledgeBaseId() != null) {
-            // 知识库被删了（逻辑删）但文档还在 —— 标出 id 与名字缺失，别塞假名字
-            hit.setKnowledgeBaseId(String.valueOf(doc.getKnowledgeBaseId()));
-            hit.setFromSystemKb(false);
-        }
-        return hit;
     }
 
     @Override
@@ -683,147 +597,6 @@ public class ChatServiceImpl implements ChatService {
                 .toList();
     }
 
-    /**
-     * 存引用来源，同时返回给前端的 VO。
-     * <p>
-     * 一次查出涉及的文档名，避免逐条查 document。
-     */
-    private List<SourceVO> saveSources(Long messageId, List<RagSource> sources) {
-        List<SourceVO> result = toSourceVOs(sources);
-
-        for (SourceVO vo : result) {
-            sourceMapper.insert(new ChatSource()
-                    .setMessageId(messageId)
-                    .setDocumentId(Long.valueOf(vo.getDocumentId()))
-                    .setChunkId(Long.valueOf(vo.getChunkId()))
-                    .setPageNo(vo.getPageNo())
-                    .setRelevanceScore(vo.getScore() == null
-                            ? null : BigDecimal.valueOf(vo.getScore()))
-                    .setSourceTitle(vo.getDocumentName())
-                    .setCreatedAt(LocalDateTime.now()));
-        }
-        return result;
-    }
-
-    /**
-     * 把 AI 服务返回的引用转成 VO（顺带补上文档名）。
-     * <p>
-     * <b>⚠️ 这里有个字段语义的坑，别想当然：</b>
-     * AI 服务返回的 {@code chunkId} <b>不是</b> {@code document_chunk.id}，
-     * 而是向量库里的 {@code vector_id}，形如 {@code doc46-chunk0}。
-     * <p>
-     * 原因是时序：Python 向量化的时候，{@code document_chunk.id} 还没生成
-     * （那是 Java 批量插入之后才有的），所以它只能用
-     * {@code doc{documentId}-chunk{chunkIndex}} 当外部标识。
-     * <p>
-     * 但 {@code chat_source.chunk_id} 要指向 {@code document_chunk} 表，
-     * 而且前端要拿它调 {@code GET /api/app/chunks/{id}} 取原文 ——
-     * 存 vector_id 的话那个接口查不到东西。
-     * 所以这里用 {@code (documentId, chunkIndex)} 反查真正的分块 id。
-     */
-    private List<SourceVO> toSourceVOs(List<RagSource> sources) {
-        if (sources == null || sources.isEmpty()) {
-            return List.of();
-        }
-
-        List<Long> documentIds = extractDistinctDocumentIds(sources);
-        Map<Long, Document> docMap = loadDocumentsByIds(documentIds);
-        Map<String, Long> chunkIdMap = loadChunkIdMap(documentIds);
-
-        List<SourceVO> result = new ArrayList<>(sources.size());
-        for (RagSource src : sources) {
-            SourceVO sourceVO = buildSourceVO(src, docMap, chunkIdMap);
-            if (sourceVO != null) {
-                result.add(sourceVO);
-            }
-        }
-        return result;
-    }
-
-    private SourceVO buildSourceVO(RagSource src,
-                                   Map<Long, Document> docMap,
-                                   Map<String, Long> chunkIdMap) {
-        Long documentId = parseLong(src.documentId());
-        if (documentId == null) {
-            log.warn("[method=toSourceVOs] AI 服务返回的引用缺少 documentId，已跳过：{}", src);
-            return null;
-        }
-        Document doc = docMap.get(documentId);
-        if (doc == null) {
-            log.warn("[method=toSourceVOs] 引用所属文档不存在或已删除（documentId={}），已跳过", documentId);
-            return null;
-        }
-
-        Long chunkId = chunkIdMap.get(chunkKey(documentId, src.chunkIndex()));
-        if (chunkId == null) {
-            // 分块可能刚被重处理过（先删后插），向量库还是旧的 —— 这种悬空引用直接跳过，
-            // 总比让前端点进去报 404 好
-            log.warn("[method=toSourceVOs] 找不到对应的分块（documentId={} chunkIndex={} vectorId={}），已跳过",
-                    documentId, src.chunkIndex(), src.chunkId());
-            return null;
-        }
-
-        ChatSource source = new ChatSource()
-                .setDocumentId(documentId)
-                .setChunkId(chunkId)
-                .setPageNo(src.chunkIndex())
-                .setRelevanceScore(src.score() == null
-                        ? null : BigDecimal.valueOf(src.score()));
-
-        return SourceVO.of(source, doc.getFileName());
-    }
-
-    private List<Long> extractDistinctDocumentIds(List<RagSource> sources) {
-        return sources.stream()
-                .map(s -> parseLong(s.documentId()))
-                .filter(Objects::nonNull)
-                .distinct()
-                .toList();
-    }
-
-    private Map<Long, Document> loadDocumentsByIds(List<Long> documentIds) {
-        if (documentIds.isEmpty()) {
-            return Map.of();
-        }
-        return documentMapper.selectList(Wrappers.<Document>lambdaQuery()
-                .select(Document::getId, Document::getFileName, Document::getKnowledgeBaseId)
-                .in(Document::getId, documentIds))
-                .stream()
-                .collect(Collectors.toMap(Document::getId, d -> d, (a, b) -> a));
-    }
-
-    private Map<String, Long> loadChunkIdMap(List<Long> documentIds) {
-        if (documentIds.isEmpty()) {
-            return Map.of();
-        }
-        return chunkMapper.selectList(Wrappers.<DocumentChunk>lambdaQuery()
-                .select(DocumentChunk::getId, DocumentChunk::getDocumentId,
-                        DocumentChunk::getChunkIndex)
-                .in(DocumentChunk::getDocumentId, documentIds))
-                .stream()
-                .collect(Collectors.toMap(
-                        c -> chunkKey(c.getDocumentId(), c.getChunkIndex()),
-                        DocumentChunk::getId,
-                        (a, b) -> a));
-    }
-
-    private Map<Long, KnowledgeBase> loadKnowledgeBases(Map<Long, Document> docMap) {
-        Set<Long> kbIds = docMap.values().stream()
-                .map(Document::getKnowledgeBaseId)
-                .filter(Objects::nonNull)
-                .collect(Collectors.toSet());
-        if (kbIds.isEmpty()) {
-            return Map.of();
-        }
-        return knowledgeBaseService.listByIds(kbIds).stream()
-                .collect(Collectors.toMap(KnowledgeBase::getId, kb -> kb, (a, b) -> a));
-    }
-
-    /** 分块在「文档 + 序号」维度上的唯一键，用来把向量库的引用映射回数据库 id */
-    private String chunkKey(Long documentId, Integer chunkIndex) {
-        return documentId + ":" + (chunkIndex == null ? -1 : chunkIndex);
-    }
-
     /** 会话列表按 updated_at 排序，所以每次对话后要把它顶上去 */
     private void touchConversation(Long conversationId) {
         conversationMapper.update(null, Wrappers.<Conversation>lambdaUpdate()
@@ -846,16 +619,5 @@ public class ChatServiceImpl implements ChatService {
         }
     }
 
-    private Long parseLong(String value) {
-        if (value == null || value.isBlank()) {
-            return null;
-        }
-        try {
-            return Long.valueOf(value.trim());
-        } catch (NumberFormatException e) {
-            log.warn("AI 服务返回的 id 不是数字：{}", value);
-            return null;
-        }
-    }
 
 }
