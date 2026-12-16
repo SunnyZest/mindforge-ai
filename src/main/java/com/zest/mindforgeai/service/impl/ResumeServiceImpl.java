@@ -1,11 +1,5 @@
 package com.zest.mindforgeai.service.impl;
 
-import com.zest.mindforgeai.client.ai.resume.dto.ResumeAnalyzeItem;
-import com.zest.mindforgeai.client.ai.resume.dto.ResumeAnalyzeRequest;
-import com.zest.mindforgeai.client.ai.resume.dto.ResumeAnalyzeResponse;
-import com.zest.mindforgeai.client.ai.resume.dto.ResumeMatchItem;
-import com.zest.mindforgeai.client.ai.resume.dto.ResumeMatchRequest;
-import com.zest.mindforgeai.client.ai.resume.dto.ResumeMatchResponse;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.toolkit.support.SFunction;
 
@@ -14,8 +8,6 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.zest.mindforgeai.client.AiServiceClient;
-import com.zest.mindforgeai.common.constant.AiQuotaScene;
 import com.zest.mindforgeai.common.constant.AuditConstants;
 import com.zest.mindforgeai.common.query.SortSupport;
 import com.zest.mindforgeai.common.constant.ErrorCode;
@@ -32,37 +24,28 @@ import com.zest.mindforgeai.pojo.entity.Resume;
 import com.zest.mindforgeai.pojo.entity.ResumeJobAnalysis;
 import com.zest.mindforgeai.pojo.entity.ResumeSkill;
 import com.zest.mindforgeai.pojo.entity.SysFile;
-import com.zest.mindforgeai.pojo.vo.JobDetailVO;
 import com.zest.mindforgeai.pojo.vo.PageResultVO;
 import com.zest.mindforgeai.pojo.vo.ResumeDetailVO;
 import com.zest.mindforgeai.pojo.vo.ResumeOptimizeVO;
 import com.zest.mindforgeai.pojo.vo.ResumeParsedVO;
 import com.zest.mindforgeai.pojo.vo.ResumeVO;
 import com.zest.mindforgeai.service.AuditService;
-import com.zest.mindforgeai.service.AiQuotaService;
 import com.zest.mindforgeai.service.FileService;
-import com.zest.mindforgeai.service.JobService;
-import com.zest.mindforgeai.service.KnowledgeBaseService;
 import com.zest.mindforgeai.service.RecycleBinService;
 import com.zest.mindforgeai.service.ResumeService;
+import com.zest.mindforgeai.service.support.resume.ResumeOptimizeCoordinator;
 import com.zest.mindforgeai.service.support.resume.ResumeParseCoordinator;
 import com.zest.mindforgeai.security.util.SecurityUtils;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 import org.springframework.web.multipart.MultipartFile;
 
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.time.Duration;
 import java.time.LocalDateTime;
-import java.util.HexFormat;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -85,22 +68,6 @@ public class ResumeServiceImpl extends ServiceImpl<ResumeMapper, Resume> impleme
     private static final int MAX_NAME_LEN = 100;
     private static final int MAX_TARGET_POSITION_LEN = 128;
 
-    /** 优化时允许指定的分析范围，对齐 Python 侧 {@code resume._ANALYZE_TARGETS} */
-    private static final Set<String> ANALYZE_TARGETS = Set.of(
-            "SUMMARY", "WORK_EXPERIENCE", "PROJECT_EXPERIENCE",
-            "SKILLS", "EDUCATION", "OVERALL");
-
-    /**
-     * 简历优化结果缓存。
-     * <p>
-     * 优化是「只读建议」，同样的简历内容 + 同样的 target + 同样的 JD
-     * 反复点「重新分析」结果不会变，但每次都要等 30~60 秒。
-     * 用内容 hash 做 key：简历改了（采纳改写、重新上传）hash 自然变化，
-     * 不需要手工失效；24 小时后自动过期，避免长期占内存。
-     */
-    private static final String OPTIMIZE_CACHE_PREFIX = "mf:resume:opt:v1:";
-    private static final Duration OPTIMIZE_CACHE_TTL = Duration.ofHours(24);
-
     /** 允许前端排序的字段（白名单）—— MyBatis-Plus 的排序是拼 SQL 的，
      *  不在白名单里的字段一律 40001，绝不把它拼进 SQL。 */
     private static final Map<String, SFunction<Resume, ?>> SORTABLE = Map.of(
@@ -113,42 +80,30 @@ public class ResumeServiceImpl extends ServiceImpl<ResumeMapper, Resume> impleme
     private final AuditService auditService;
     private final ObjectMapper objectMapper;
     private final StorageProperties storageProperties;
-    private final AiServiceClient aiServiceClient;
     private final ResumeSkillMapper resumeSkillMapper;
     private final ResumeJobAnalysisMapper resumeJobAnalysisMapper;
     private final ResumeParseCoordinator resumeParseCoordinator;
-    private final JobService jobService;
-    private final KnowledgeBaseService knowledgeBaseService;
+    private final ResumeOptimizeCoordinator resumeOptimizeCoordinator;
     private final RecycleBinService recycleBinService;
-    private final StringRedisTemplate redis;
-    private final AiQuotaService aiQuotaService;
 
     public ResumeServiceImpl(FileService fileService,
                              AuditService auditService,
                              ObjectMapper objectMapper,
                              StorageProperties storageProperties,
-                             AiServiceClient aiServiceClient,
                              ResumeSkillMapper resumeSkillMapper,
                              ResumeJobAnalysisMapper resumeJobAnalysisMapper,
                              ResumeParseCoordinator resumeParseCoordinator,
-                             JobService jobService,
-                             KnowledgeBaseService knowledgeBaseService,
-                             RecycleBinService recycleBinService,
-                             StringRedisTemplate redis,
-                             AiQuotaService aiQuotaService) {
+                             ResumeOptimizeCoordinator resumeOptimizeCoordinator,
+                             RecycleBinService recycleBinService) {
         this.fileService = fileService;
         this.auditService = auditService;
         this.objectMapper = objectMapper;
         this.storageProperties = storageProperties;
-        this.aiServiceClient = aiServiceClient;
         this.resumeSkillMapper = resumeSkillMapper;
         this.resumeJobAnalysisMapper = resumeJobAnalysisMapper;
         this.resumeParseCoordinator = resumeParseCoordinator;
-        this.jobService = jobService;
-        this.knowledgeBaseService = knowledgeBaseService;
+        this.resumeOptimizeCoordinator = resumeOptimizeCoordinator;
         this.recycleBinService = recycleBinService;
-        this.redis = redis;
-        this.aiQuotaService = aiQuotaService;
     }
 
     @Override
@@ -245,113 +200,7 @@ public class ResumeServiceImpl extends ServiceImpl<ResumeMapper, Resume> impleme
     @Override
     public ResumeOptimizeVO optimize(Long id, ResumeOptimizeDTO dto) {
         Resume resume = requireOwned(id);
-
-        // 优化是「读原文 → 给建议」，所以原文必须先有 —— 它由解析产生。
-        // ⚠️ 这里【不自动触发解析】：解析是几十秒的慢接口，偷偷串进来会让
-        //    这个请求的耗时变得完全不可预期（用户点「优化」却等了两分半），
-        //    而且失败时该报哪个错也说不清了。
-        if (!StringUtils.hasText(resume.getRawContent())) {
-            throw new BizException(ErrorCode.PARAM_INVALID,
-                    "这份简历还没有解析过，请先解析再优化");
-        }
-
-        String target = normalizeTarget(dto == null ? null : dto.getTarget());
-        String jobText = resolveJobText(dto == null ? null : dto.getJobId());
-        String systemKbIds = knowledgeBaseService.resolveDualTrackKbIds(null);
-
-        // 先查缓存：同样的简历内容 + target + JD，结果不会变。
-        // 命中时既省掉 30~60 秒的模型生成，也省掉前面的智库检索。
-        String cacheKey = buildOptimizeCacheKey(
-                SecurityUtils.getUserId(), resume.getRawContent(), target, jobText, systemKbIds);
-        ResumeOptimizeVO cached = readOptimizeCache(cacheKey, id);
-        if (cached != null) {
-            log.info("简历优化命中缓存 resumeId={} target={} withJob={}",
-                    id, target, StringUtils.hasText(jobText));
-            auditService.recordSuccess(AuditConstants.ACTION_RESUME_OPTIMIZE,
-                    AuditConstants.RESOURCE_RESUME, String.valueOf(id),
-                    Map.of("itemCount", cached.getItems() == null ? 0 : cached.getItems().size(),
-                           "needsFactCount", cached.getNeedsFactCount() == null
-                                   ? Integer.valueOf(0) : cached.getNeedsFactCount(),
-                           "withJob", StringUtils.hasText(jobText),
-                           "cached", true));
-            return cached;
-        }
-
-        aiQuotaService.consume(AiQuotaScene.RESUME_OPTIMIZE, SecurityUtils.getUserId());
-        ResumeAnalyzeResponse data = aiServiceClient.analyzeResume(new ResumeAnalyzeRequest(
-                String.valueOf(SecurityUtils.getUserId()),
-                String.valueOf(id),
-                resume.getRawContent(),
-                jobText,
-                target,
-                systemKbIds));
-
-        ResumeOptimizeVO vo = toOptimizeVO(id, data);
-        writeOptimizeCache(cacheKey, vo);
-
-        log.info("简历优化 resumeId={} 建议={} 条（待补事实 {} 条）对照JD={}",
-                id, vo.getItems().size(), vo.getNeedsFactCount(),
-                StringUtils.hasText(jobText));
-
-        // 虽然一行业务数据都不写，但它烧了 token —— 留痕是为了能回答
-        // 「这个月的 AI 调用是谁点的」（同简历解析）。
-        auditService.recordSuccess(AuditConstants.ACTION_RESUME_OPTIMIZE,
-                AuditConstants.RESOURCE_RESUME, String.valueOf(id),
-                Map.of("itemCount", vo.getItems().size(),
-                       "needsFactCount", vo.getNeedsFactCount(),
-                       "withJob", StringUtils.hasText(jobText),
-                       "cached", false));
-
-        return vo;
-    }
-
-    /** 优化结果缓存 key：用户 + 简历原文/目标/JD/知识库的 hash。 */
-    private String buildOptimizeCacheKey(Long userId, String rawContent, String target,
-                                         String jobText, String kbIds) {
-        String seed = String.join("\u0001",
-                target == null ? "" : target,
-                jobText == null ? "" : jobText,
-                kbIds == null ? "" : kbIds,
-                rawContent == null ? "" : rawContent);
-        return OPTIMIZE_CACHE_PREFIX + userId + ":" + sha256Hex(seed);
-    }
-
-    private String sha256Hex(String text) {
-        try {
-            MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            return HexFormat.of().formatHex(digest.digest(text.getBytes(StandardCharsets.UTF_8)));
-        } catch (Exception e) {
-            // 算法一定存在，真出问题就退回 hashCode —— 缓存失效而已，不能影响主流程
-            return Integer.toHexString(text.hashCode());
-        }
-    }
-
-    private ResumeOptimizeVO readOptimizeCache(String key, Long resumeId) {
-        try {
-            String json = redis.opsForValue().get(key);
-            if (!StringUtils.hasText(json)) {
-                return null;
-            }
-            ResumeOptimizeVO vo = objectMapper.readValue(json, ResumeOptimizeVO.class);
-            // 缓存里可能是旧结构，缺关键字段就当未命中
-            if (vo == null || vo.getItems() == null) {
-                return null;
-            }
-            vo.setResumeId(String.valueOf(resumeId));
-            vo.setCached(true);
-            return vo;
-        } catch (Exception e) {
-            log.warn("读取简历优化缓存失败，按未命中处理 key={}", key, e);
-            return null;
-        }
-    }
-
-    private void writeOptimizeCache(String key, ResumeOptimizeVO vo) {
-        try {
-            redis.opsForValue().set(key, objectMapper.writeValueAsString(vo), OPTIMIZE_CACHE_TTL);
-        } catch (Exception e) {
-            log.warn("写入简历优化缓存失败（不影响本次结果） key={}", key, e);
-        }
+        return resumeOptimizeCoordinator.optimize(resume, dto, SecurityUtils.getUserId());
     }
 
     @Override
@@ -493,86 +342,4 @@ public class ResumeServiceImpl extends ServiceImpl<ResumeMapper, Resume> impleme
         }
     }
 
-    private static <T> List<T> nullToEmpty(List<T> list) {
-        return list == null ? List.of() : list;
-    }
-
-    /**
-     * 校验并归一化分析范围。
-     * <p>
-     * 不在白名单里的值<b>报错</b>而不是静默忽略 —— 这个参数是用户在界面上选的，
-     * 传错了说明前端和这里的取值对不上。静默按「整体」处理会让这个不一致一直藏着。
-     */
-    private String normalizeTarget(String target) {
-        if (!StringUtils.hasText(target)) {
-            return null;        // 空 = 整体，交给 Python 走它自己的默认
-        }
-        String upper = target.trim().toUpperCase();
-        if (!ANALYZE_TARGETS.contains(upper)) {
-            throw new BizException(ErrorCode.PARAM_INVALID, "不支持的分析范围：" + target);
-        }
-        return upper;
-    }
-
-    /**
-     * 取目标岗位的 JD 原文，没传 jobId 就返回 null（= 按通用标准评）。
-     * <p>
-     * 走 {@link JobService#getDetail(Long)} 而不是直接查库：归属校验
-     * （不是自己的 → 404）在那边已经做好了，这里再来一遍既重复又容易漏。
-     */
-    private String resolveJobText(String jobId) {
-        if (!StringUtils.hasText(jobId)) {
-            return null;
-        }
-        JobDetailVO job = jobService.getDetail(parseId(jobId));
-        if (!StringUtils.hasText(job.getRawContent())) {
-            throw new BizException(ErrorCode.PARAM_INVALID,
-                    "目标职位还没有解析过，请先解析再优化");
-        }
-        return job.getRawContent();
-    }
-
-    /** 前端传的 id 是字符串（避免 JS 精度丢失），格式不对按参数错误报而不是 500 */
-    private Long parseId(String value) {
-        try {
-            return Long.valueOf(value.trim());
-        } catch (NumberFormatException e) {
-            throw new BizException(ErrorCode.PARAM_INVALID, "id 格式不正确：" + value);
-        }
-    }
-
-    /** AI 返回的报文 → 对外 VO */
-    private ResumeOptimizeVO toOptimizeVO(Long resumeId, ResumeAnalyzeResponse data) {
-        List<ResumeOptimizeVO.OptimizeItem> items = nullToEmpty(data.items()).stream()
-                .map(src -> {
-                    boolean needsFact = Boolean.TRUE.equals(src.needsFact());
-
-                    ResumeOptimizeVO.OptimizeItem item = new ResumeOptimizeVO.OptimizeItem();
-                    item.setTarget(src.target());
-                    item.setOriginal(src.original());
-                    item.setIssue(src.issue());
-                    item.setSuggestion(src.suggestion());
-                    // ★ 再兜一道：needsFact 为真时绝不把 rewritten 透出去。
-                    //   Python 侧已经强制清空了（resume.py 的 _normalize_analysis），
-                    //   这里再挡一次是因为代价不对称 —— 多写两行 vs.
-                    //   让用户拿到一段编造的经历、面试时被追问两句就露馅。
-                    item.setRewritten(needsFact ? null : src.rewritten());
-                    item.setNeedsFact(needsFact);
-                    item.setMissingFact(needsFact ? src.missingFact() : null);
-                    return item;
-                })
-                .toList();
-
-        ResumeOptimizeVO vo = new ResumeOptimizeVO();
-        vo.setResumeId(String.valueOf(resumeId));
-        vo.setOverallScore(data.overallScore());
-        vo.setSummary(data.summary());
-        vo.setHighlights(nullToEmpty(data.highlights()));
-        vo.setItems(items);
-        vo.setNeedsFactCount((int) items.stream()
-                .filter(i -> Boolean.TRUE.equals(i.getNeedsFact()))
-                .count());
-        vo.setTruncated(data.truncated());
-        return vo;
-    }
 }
