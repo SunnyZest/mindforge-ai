@@ -1,6 +1,5 @@
 package com.zest.mindforgeai.service.impl;
 
-import com.zest.mindforgeai.client.ai.chat.dto.ChatRequest;
 import com.zest.mindforgeai.client.ai.chat.dto.ChatResponse;
 import com.zest.mindforgeai.client.ai.chat.dto.HistoryItem;
 import com.zest.mindforgeai.client.ai.chat.dto.SearchRequest;
@@ -28,6 +27,7 @@ import com.zest.mindforgeai.service.ChatService;
 import com.zest.mindforgeai.service.ConversationService;
 import com.zest.mindforgeai.service.KnowledgeBaseService;
 import com.zest.mindforgeai.service.support.chat.ChatMessageStore;
+import com.zest.mindforgeai.service.support.chat.ChatRequestFactory;
 import com.zest.mindforgeai.service.support.chat.ChatStreamBridge;
 import com.zest.mindforgeai.service.support.chat.ChatToolTraceStore;
 import com.zest.mindforgeai.service.support.chat.RagSourceResolver;
@@ -56,6 +56,7 @@ public class ChatServiceImpl implements ChatService {
     private final AiServiceClient aiClient;
     private final ChatMessageMapper messageMapper;
     private final ChatMessageStore messageStore;
+    private final ChatRequestFactory requestFactory;
     private final RagSourceResolver ragSourceResolver;
     private final ChatToolTraceStore toolTraceStore;
     private final AuditService auditService;
@@ -66,6 +67,7 @@ public class ChatServiceImpl implements ChatService {
                            AiServiceClient aiClient,
                            ChatMessageMapper messageMapper,
                            ChatMessageStore messageStore,
+                           ChatRequestFactory requestFactory,
                            RagSourceResolver ragSourceResolver,
                            ChatToolTraceStore toolTraceStore,
                            AuditService auditService,
@@ -75,6 +77,7 @@ public class ChatServiceImpl implements ChatService {
         this.aiClient = aiClient;
         this.messageMapper = messageMapper;
         this.messageStore = messageStore;
+        this.requestFactory = requestFactory;
         this.ragSourceResolver = ragSourceResolver;
         this.toolTraceStore = toolTraceStore;
         this.auditService = auditService;
@@ -100,7 +103,6 @@ public class ChatServiceImpl implements ChatService {
     public SendMessageResultVO sendMessage(Long conversationId, SendMessageDTO dto) {
         Conversation conversation = requireChattable(conversationId);
         Long userId = SecurityUtils.getUserId();
-        Long kbId = conversation.getKnowledgeBaseId();
 
         // 配额在落库【之前】扣：额度用完时不该留下一条「用户说了话但永远没有回答」的消息
         aiQuotaService.consume(AiQuotaScene.CHAT, userId);
@@ -112,18 +114,8 @@ public class ChatServiceImpl implements ChatService {
         List<HistoryItem> history = messageStore.loadHistory(conversationId);
 
         // ③ 调 AI 服务 —— 这一步不占数据库事务
-        boolean enableAgent = Boolean.TRUE.equals(dto.getEnableAgent());
-        String effectiveKbIds = resolveEffectiveKbIds(kbId, enableAgent);
-        ChatResponse data = aiClient.chat(new ChatRequest(
-                String.valueOf(userId),
-                effectiveKbIds,
-                String.valueOf(conversationId),
-                dto.getMessage(),
-                dto.getTopK(),
-                Boolean.TRUE.equals(dto.getEnableRerank()),
-                dto.getPromptId(),
-                history,
-                enableAgent));
+        ChatResponse data = aiClient.chat(
+                requestFactory.build(conversation, dto, userId, history));
 
         // ④ 存助手消息 + 引用（含 Agent 工具调度轨迹独立垂直分表持久化，主表 tool_trace_json 存 null 避免 InnoDB 溢出页）
         List<ChatToolTraceVO> toolTrace = toolTraceStore.toVOs(data.toolTrace());
@@ -140,12 +132,6 @@ public class ChatServiceImpl implements ChatService {
                 data.answer() == null ? 0 : data.answer().length(), sources.size(), toolTrace.size());
 
         return buildSendMessageResult(assistantId, data, sources, toolTrace);
-    }
-
-    private String resolveEffectiveKbIds(Long kbId, boolean enableAgent) {
-        return kbId != null
-                ? knowledgeBaseService.resolveDualTrackKbIds(kbId)
-                : (enableAgent ? knowledgeBaseService.resolveSearchScopeKbIds(null) : null);
     }
 
     private SendMessageResultVO buildSendMessageResult(Long assistantId,
@@ -178,7 +164,6 @@ public class ChatServiceImpl implements ChatService {
     public void chatStream(Long conversationId, SendMessageDTO dto, ChatStreamHandler handler) {
         Conversation conversation = requireChattable(conversationId);
         Long userId = SecurityUtils.getUserId();
-        Long kbId = conversation.getKnowledgeBaseId();
 
         // ① 存用户消息 —— 和同步版一致：先落库再调 AI。
         //    这样即使 AI 全程失败，用户刷新后也看得到自己发过什么。
@@ -188,19 +173,8 @@ public class ChatServiceImpl implements ChatService {
         List<HistoryItem> history = messageStore.loadHistory(conversationId);
 
         // ③ 事件桥接：由 ChatStreamBridge 累积流式事件并在 done 时统一落库
-        boolean enableAgent = Boolean.TRUE.equals(dto.getEnableAgent());
-        String effectiveKbIds = resolveEffectiveKbIds(kbId, enableAgent);
-
-        aiClient.chatStream(new ChatRequest(
-                String.valueOf(userId),
-                effectiveKbIds,
-                String.valueOf(conversationId),
-                dto.getMessage(),
-                dto.getTopK(),
-                Boolean.TRUE.equals(dto.getEnableRerank()),
-                dto.getPromptId(),
-                history,
-                enableAgent),
+        aiClient.chatStream(
+                requestFactory.build(conversation, dto, userId, history),
                 new ChatStreamBridge(conversationId, userId, conversation.getModelName(),
                         handler, messageStore, toolTraceStore, ragSourceResolver));
     }
