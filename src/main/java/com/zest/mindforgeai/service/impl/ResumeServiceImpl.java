@@ -6,9 +6,6 @@ import com.zest.mindforgeai.client.ai.resume.dto.ResumeAnalyzeResponse;
 import com.zest.mindforgeai.client.ai.resume.dto.ResumeMatchItem;
 import com.zest.mindforgeai.client.ai.resume.dto.ResumeMatchRequest;
 import com.zest.mindforgeai.client.ai.resume.dto.ResumeMatchResponse;
-import com.zest.mindforgeai.client.ai.resume.dto.ResumeParseRequest;
-import com.zest.mindforgeai.client.ai.resume.dto.ResumeParseResponse;
-import com.zest.mindforgeai.client.ai.resume.dto.ResumeParseSkill;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.toolkit.support.SFunction;
 
@@ -48,16 +45,15 @@ import com.zest.mindforgeai.service.JobService;
 import com.zest.mindforgeai.service.KnowledgeBaseService;
 import com.zest.mindforgeai.service.RecycleBinService;
 import com.zest.mindforgeai.service.ResumeService;
+import com.zest.mindforgeai.service.support.resume.ResumeParseCoordinator;
 import com.zest.mindforgeai.security.util.SecurityUtils;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.StringUtils;
 import org.springframework.web.multipart.MultipartFile;
 
-import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Duration;
@@ -84,16 +80,10 @@ public class ResumeServiceImpl extends ServiceImpl<ResumeMapper, Resume> impleme
     private static final long MAX_PAGE_SIZE = 100;
 
     private static final String PENDING = "PENDING";
-    private static final String PARSING = "PARSING";
-    private static final String SUCCESS = "SUCCESS";
-    private static final String FAILED = "FAILED";
 
     /** 与 resume.name varchar(100) / target_position varchar(128) 对齐 */
     private static final int MAX_NAME_LEN = 100;
     private static final int MAX_TARGET_POSITION_LEN = 128;
-
-    /** 与 resume.error_message varchar(500) 对齐 */
-    private static final int MAX_ERROR_LEN = 500;
 
     /** 优化时允许指定的分析范围，对齐 Python 侧 {@code resume._ANALYZE_TARGETS} */
     private static final Set<String> ANALYZE_TARGETS = Set.of(
@@ -126,9 +116,9 @@ public class ResumeServiceImpl extends ServiceImpl<ResumeMapper, Resume> impleme
     private final AiServiceClient aiServiceClient;
     private final ResumeSkillMapper resumeSkillMapper;
     private final ResumeJobAnalysisMapper resumeJobAnalysisMapper;
+    private final ResumeParseCoordinator resumeParseCoordinator;
     private final JobService jobService;
     private final KnowledgeBaseService knowledgeBaseService;
-    private final TransactionTemplate transactionTemplate;
     private final RecycleBinService recycleBinService;
     private final StringRedisTemplate redis;
     private final AiQuotaService aiQuotaService;
@@ -140,9 +130,9 @@ public class ResumeServiceImpl extends ServiceImpl<ResumeMapper, Resume> impleme
                              AiServiceClient aiServiceClient,
                              ResumeSkillMapper resumeSkillMapper,
                              ResumeJobAnalysisMapper resumeJobAnalysisMapper,
+                             ResumeParseCoordinator resumeParseCoordinator,
                              JobService jobService,
                              KnowledgeBaseService knowledgeBaseService,
-                             TransactionTemplate transactionTemplate,
                              RecycleBinService recycleBinService,
                              StringRedisTemplate redis,
                              AiQuotaService aiQuotaService) {
@@ -153,9 +143,9 @@ public class ResumeServiceImpl extends ServiceImpl<ResumeMapper, Resume> impleme
         this.aiServiceClient = aiServiceClient;
         this.resumeSkillMapper = resumeSkillMapper;
         this.resumeJobAnalysisMapper = resumeJobAnalysisMapper;
+        this.resumeParseCoordinator = resumeParseCoordinator;
         this.jobService = jobService;
         this.knowledgeBaseService = knowledgeBaseService;
-        this.transactionTemplate = transactionTemplate;
         this.recycleBinService = recycleBinService;
         this.redis = redis;
         this.aiQuotaService = aiQuotaService;
@@ -367,62 +357,8 @@ public class ResumeServiceImpl extends ServiceImpl<ResumeMapper, Resume> impleme
     @Override
     public ResumeParsedVO parse(Long id) {
         Resume resume = requireOwned(id);
-        ParsableFile parsable = validateResumeFileForParse(resume);
-
-        aiQuotaService.consume(AiQuotaScene.RESUME_PARSE, SecurityUtils.getUserId());
-        markParseStatus(id, PARSING, null);
-
-        try {
-            ResumeParseResponse data = executeAiParse(id, parsable.file(), parsable.fileType(), resume.getTargetPosition());
-            persistParsed(id, data);
-
-            log.info("[method=parse] 简历解析成功 resumeId={} 技能={} 项 文本截断={}",
-                    id, data.skills() == null ? 0 : data.skills().size(),
-                    Boolean.TRUE.equals(data.truncated()));
-
-            auditService.recordSuccess(AuditConstants.ACTION_RESUME_PARSE,
-                    AuditConstants.RESOURCE_RESUME, String.valueOf(id),
-                    Map.of("skills", data.skills() == null ? 0 : data.skills().size(),
-                           "truncated", Boolean.TRUE.equals(data.truncated())));
-
-        } catch (RuntimeException e) {
-            markParseStatus(id, FAILED, toUserFacingParseError(e));
-            log.error("[method=parse] 简历解析失败 resumeId={}", id, e);
-            throw e;
-        }
-
+        resumeParseCoordinator.parse(resume, SecurityUtils.getUserId());
         return getParsed(id);
-    }
-
-    private record ParsableFile(SysFile file, String fileType) {}
-
-    private ParsableFile validateResumeFileForParse(Resume resume) {
-        if (resume.getFileId() == null) {
-            throw new BizException(ErrorCode.PARAM_INVALID, "这份简历没有原始文件，无法解析");
-        }
-        if (PARSING.equals(resume.getParseStatus())) {
-            throw new BizException(ErrorCode.STATUS_CONFLICT, "简历正在解析中，请稍候");
-        }
-
-        SysFile file = loadFile(resume.getFileId());
-        if (file == null) {
-            throw new BizException(ErrorCode.RESOURCE_NOT_FOUND, "简历的原始文件记录已不存在");
-        }
-
-        String fileType = UploadConstants.extensionOf(file.getOriginalName()).toUpperCase();
-        if (!UploadConstants.RESUME_EXT.contains(fileType.toLowerCase())) {
-            throw new BizException(ErrorCode.FILE_TYPE_UNSUPPORTED, "不支持的文件类型：" + fileType);
-        }
-        return new ParsableFile(file, fileType);
-    }
-
-    private ResumeParseResponse executeAiParse(Long resumeId, SysFile file, String fileType, String targetPosition) {
-        return aiServiceClient.parseResume(new ResumeParseRequest(
-                String.valueOf(SecurityUtils.getUserId()),
-                String.valueOf(resumeId),
-                fileService.downloadUrl(file),
-                fileType,
-                targetPosition));
     }
 
     @Override
@@ -555,101 +491,6 @@ public class ResumeServiceImpl extends ServiceImpl<ResumeMapper, Resume> impleme
             log.warn("结构化数据不是合法 JSON，按未解析处理：{}", e.getMessage());
             return null;
         }
-    }
-
-    /**
-     * 把解析结果落库（一个事务）。
-     * <p>
-     * <b>为什么用 {@link TransactionTemplate} 而不是 {@code @Transactional}</b>：
-     * <ul>
-     *   <li>整个 {@link #parse} 不能包事务 —— AI 调用要几十秒，
-     *       事务会一直占着数据库连接（连接池会被拖垮）</li>
-     *   <li>但「更新 resume + 重写技能」必须原子 —— 只成一半会留下
-     *       「有结构化数据、技能表却是空的」这种自相矛盾的状态</li>
-     *   <li>而在类内部直接调 {@code this.xxx()} 上的 {@code @Transactional}
-     *       不走 Spring 代理、不生效，所以这里显式用 TransactionTemplate</li>
-     * </ul>
-     */
-    private void persistParsed(Long id, ResumeParseResponse data) {
-        String structuredJson = data.structured() == null ? null : data.structured().toString();
-
-        transactionTemplate.executeWithoutResult(tx -> {
-            // ⚠️ 用 LambdaUpdateWrapper 而不是 updateById：
-            //    updateById 默认忽略 null 字段，清不掉上一次失败留下的 error_message
-            update(new LambdaUpdateWrapper<Resume>()
-                    .eq(Resume::getId, id)
-                    .set(Resume::getRawContent, data.rawText())
-                    .set(Resume::getSummary, data.summary())
-                    .set(Resume::getStructuredJson, structuredJson)
-                    .set(Resume::getParseStatus, SUCCESS)
-                    .set(Resume::getErrorMessage, null)
-                    .set(Resume::getUpdatedAt, LocalDateTime.now()));
-
-            // 技能：全删全插。resume_skill 没有 deleted 列，只能物理删。
-            // 重新解析时旧技能必须清掉 —— 否则「上次识别出、这次没识别出」的技能
-            // 会一直留在表里，后面按技能匹配 JD 时会多算出匹配项。
-            resumeSkillMapper.delete(new LambdaQueryWrapper<ResumeSkill>()
-                    .eq(ResumeSkill::getResumeId, id));
-
-            for (ResumeParseSkill skill : nullToEmpty(data.skills())) {
-                if (!StringUtils.hasText(skill.name())) {
-                    continue;
-                }
-                resumeSkillMapper.insert(new ResumeSkill()
-                        .setResumeId(id)
-                        .setSkillName(skill.name())
-                        .setSkillType(skill.type())
-                        .setProficiency(skill.proficiency())
-                        .setYearsExperience(toDecimal(skill.years())));
-            }
-        });
-    }
-
-    /**
-     * 只改解析状态（和失败原因）。
-     * <p>
-     * ⚠️ 刻意<b>不加 {@code @Transactional}</b>：它要立刻对外可见。
-     * {@code PARSING} 是给前端轮询看的中间态，包进事务就等于没写。
-     */
-    private void markParseStatus(Long id, String status, String errorMessage) {
-        update(new LambdaUpdateWrapper<Resume>()
-                .eq(Resume::getId, id)
-                .set(Resume::getParseStatus, status)
-                .set(Resume::getErrorMessage, errorMessage)
-                .set(Resume::getUpdatedAt, LocalDateTime.now()));
-    }
-
-    /** 失败原因截断到列宽。完整信息在服务日志里，这里只留给人看的一句 */
-    private String truncateError(String message) {
-        if (!StringUtils.hasText(message)) {
-            return "解析失败（上游未提供原因）";
-        }
-        return message.length() > MAX_ERROR_LEN ? message.substring(0, MAX_ERROR_LEN) : message;
-    }
-
-    /**
-     * 解析失败原因 → 可安全展示给用户的文案。
-     * <p>
-     * 只有 {@link BizException} 的 message 是「我们自己写的、面向用户的话」，可以落库；
-     * 其它运行时异常（NPE、MyBatis、Jackson、IO…）的 message 可能带表名、字段名、
-     * 文件路径甚至 SQL 片段，一律替换成通用文案。完整堆栈仍然只进日志。
-     */
-    private String toUserFacingParseError(RuntimeException e) {
-        if (e instanceof BizException biz) {
-            return truncateError(biz.getMessage());
-        }
-        return "简历解析失败，请稍后重试；若持续失败请联系管理员";
-    }
-
-    /**
-     * Double → BigDecimal。
-     * <p>
-     * 用 {@code valueOf} 而不是 {@code new BigDecimal(double)} ——
-     * 后者会把 3.5 变成 3.500000000000000444089209850062616169452667236328125。
-     * 列是 decimal(4,1)，写进去再读出来就不是原来那个数了。
-     */
-    private BigDecimal toDecimal(Double value) {
-        return value == null ? null : BigDecimal.valueOf(value);
     }
 
     private static <T> List<T> nullToEmpty(List<T> list) {
