@@ -49,4 +49,13 @@ public class SendMessageDTO {
 
     @Schema(description = "是否开启求职助手 Agent 模式（Function Calling 多工具调度 + Skills 渐进加载）")
     private Boolean enableAgent = false;
+
+    /**
+     * 是否开启深度思考（模型先输出推理 token 再回答）。
+     * <p>
+     * 默认关闭：开启后更慢、消耗更多 token，只适合复杂推理问题。
+     * 仅用于对话；简历/职位解析等抽取接口由服务端决定，不受该字段影响。
+     */
+    @Schema(description = "是否开启深度思考（更慢、更耗 token，默认 false）")
+    private Boolean enableThinking = false;
 }

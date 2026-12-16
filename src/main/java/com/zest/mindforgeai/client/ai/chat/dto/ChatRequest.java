@@ -11,7 +11,8 @@ public record ChatRequest(String userId,
                           /** 可空 = 管理员配置的默认风格。 */
                           String promptId,
                           List<HistoryItem> history,
-                          Boolean enableAgent) {
+                          Boolean enableAgent,
+                          Boolean enableThinking) {
     public ChatRequest(String userId,
                        String knowledgeBaseId,
                        String conversationId,
@@ -20,6 +21,7 @@ public record ChatRequest(String userId,
                        Boolean enableRerank,
                        String promptId,
                        List<HistoryItem> history) {
-        this(userId, knowledgeBaseId, conversationId, query, topK, enableRerank, promptId, history, false);
+        this(userId, knowledgeBaseId, conversationId, query, topK, enableRerank,
+                promptId, history, false, false);
     }
 }

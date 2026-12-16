@@ -35,6 +35,7 @@ public class ChatRequestFactory {
                 Boolean.TRUE.equals(dto.getEnableRerank()),
                 dto.getPromptId(),
                 history,
-                enableAgent);
+                enableAgent,
+                Boolean.TRUE.equals(dto.getEnableThinking()));
     }
 }

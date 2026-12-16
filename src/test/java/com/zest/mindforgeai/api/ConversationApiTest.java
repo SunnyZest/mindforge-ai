@@ -322,7 +322,7 @@ class ConversationApiTest extends AbstractApiTest {
     }
 
     @Test
-    @DisplayName("topK / rerank / 风格 id 原样透传给 AI 服务")
+    @DisplayName("topK / rerank / 风格 id / 深度思考 原样透传给 AI 服务")
     void requestOptionsArePassedThrough() {
         long id = create("提问的会话");
         stubChat();
@@ -331,6 +331,7 @@ class ConversationApiTest extends AbstractApiTest {
                 "message", "x",
                 "topK", 20,
                 "enableRerank", true,
+                "enableThinking", true,
                 "promptId", "12345")).assertSuccess();
 
         ArgumentCaptor<ChatRequest> captor =
@@ -341,6 +342,7 @@ class ConversationApiTest extends AbstractApiTest {
         assertThat(sent.query()).isEqualTo("x");
         assertThat(sent.topK()).isEqualTo(20);
         assertThat(sent.enableRerank()).isTrue();
+        assertThat(sent.enableThinking()).isTrue();
         assertThat(sent.promptId()).isEqualTo("12345");
         // userId / conversationId 也必须是对的那两个 —— 串了会导致 Python 侧记账记到别人头上
         assertThat(sent.userId()).isEqualTo(String.valueOf(myUserId));
