@@ -11,16 +11,12 @@ import com.zest.mindforgeai.pojo.vo.InvitationExtractVO;
 import com.zest.mindforgeai.service.AiQuotaService;
 import com.zest.mindforgeai.service.InvitationExtractService;
 import com.zest.mindforgeai.service.support.invitation.InvitationEventProcessor;
+import com.zest.mindforgeai.service.support.invitation.InvitationExtractGuard;
 import com.zest.mindforgeai.security.util.SecurityUtils;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Qualifier;
-import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
-import java.time.Duration;
-import java.util.Locale;
-import java.util.Set;
 
 /**
  * 面试邀约抽取实现。
@@ -46,37 +42,17 @@ import java.util.Set;
 @Service
 public class InvitationExtractServiceImpl implements InvitationExtractService {
 
-    /** 限流 key 前缀：按<b>用户</b>计，不按 IP —— 同一个办公室的两个人不该互相挤占额度 */
-    private static final String PREFIX_QUOTA = "mf:invitation:extract:u:";
-
-    /**
-     * 每用户每小时的识别次数。
-     * <p>
-     * 实测正常用量一天 1~3 次（收到邀约才用一次），20 次/小时足够覆盖
-     * 「一次邀约反复调格式试几遍」的场景，同时挡住脚本刷 AI 额度。
-     */
-    private static final int MAX_PER_HOUR = 20;
-
-    /** 粘贴文本的字符上限，与 {@link InvitationExtractDTO#getText()} 的 {@code @Size} 保持一致 */
-    private static final int MAX_TEXT_CHARS = 20_000;
-
-    /** 文件字节上限，与前端一致 */
-    private static final int MAX_FILE_BYTES = 10 * 1024 * 1024;
-
-    private static final Set<String> ALLOWED_FILE_TYPES =
-            Set.of("PDF", "DOCX", "TXT", "MD", "PNG", "JPG");
-
     private final AiServiceClient aiServiceClient;
-    private final StringRedisTemplate redis;
+    private final InvitationExtractGuard guard;
     private final InvitationEventProcessor processor;
     private final AiQuotaService aiQuotaService;
 
     public InvitationExtractServiceImpl(AiServiceClient aiServiceClient,
-                                        @Qualifier("guardStringRedisTemplate") StringRedisTemplate redis,
+                                        InvitationExtractGuard guard,
                                         InvitationEventProcessor processor,
                                         AiQuotaService aiQuotaService) {
         this.aiServiceClient = aiServiceClient;
-        this.redis = redis;
+        this.guard = guard;
         this.processor = processor;
         this.aiQuotaService = aiQuotaService;
     }
@@ -84,25 +60,23 @@ public class InvitationExtractServiceImpl implements InvitationExtractService {
     @Override
     public InvitationExtractVO extract(InvitationExtractDTO dto) {
         Long userId = SecurityUtils.getUserId();
-        boolean byFile = "FILE".equalsIgnoreCase(dto.getSource());
-
         // 先校验入参再扣额度：参数错是白费，不该占用户的次数
-        String fileType = byFile ? normalizeFileType(dto.getFileType()) : null;
-        String text = byFile ? null : trimToNull(dto.getText());
-        validateInput(byFile, fileType, text, dto.getContentBase64());
+        InvitationExtractGuard.NormalizedInput input = guard.prepare(dto);
         // 统一闸门：分钟级限速 + token/全局预算 + kill switch；原有的每小时 20 次继续保留。
         aiQuotaService.consume(AiQuotaScene.INVITATION_EXTRACT, userId);
-        checkQuota(userId);
+        guard.consumeHourlyQuota(userId);
 
-        InvitationExtractResponse data = invokeAiExtract(userId, byFile, fileType, text, dto.getContentBase64());
-        String sourceText = resolveAndValidateSourceText(userId, byFile, text, data);
+        InvitationExtractResponse data = invokeAiExtract(userId, input.byFile(), input.fileType(),
+                input.text(), dto.getContentBase64());
+        String sourceText = resolveAndValidateSourceText(userId, input.byFile(), input.text(), data);
 
         InvitationEventProcessor.ProcessedResult processed = processor.process(
-                userId, data.events(), sourceText, byFile, fileType,
+                userId, data.events(), sourceText, input.byFile(), input.fileType(),
                 Boolean.TRUE.equals(data.truncated()));
 
         log.info("[method=extract] userId={} byFile={} sourceTextLength={} candidateCount={} droppedFields={}",
-                userId, byFile, countChars(sourceText), processed.events().size(), processed.droppedFields());
+                userId, input.byFile(), countChars(sourceText), processed.events().size(),
+                processed.droppedFields());
 
         return InvitationExtractVO.of(processed.events(), countChars(sourceText), processed.warning());
     }
@@ -128,94 +102,7 @@ public class InvitationExtractServiceImpl implements InvitationExtractService {
         return sourceText;
     }
 
-    // ---------- 入参校验与限流 ----------
-
-    private String normalizeFileType(String raw) {
-        if (!StringUtils.hasText(raw)) {
-            return "";
-        }
-        String value = raw.trim().toUpperCase(Locale.ROOT);
-        // 前端把 JPEG 统一成 JPG 再传，这里再兜一次（别的客户端未必这么做）
-        return "JPEG".equals(value) ? "JPG" : value;
-    }
-
-    /**
-     * 入参兜底校验。
-     * <p>
-     * DTO 上已经有 {@code @AssertTrue} 挡在入口，这里是防「绕过校验直接调 service」的
-     * 兜底 —— 同 {@code LoginAttemptServiceImpl} 里截断用户名的写法。
-     */
-    private void validateInput(boolean byFile, String fileType, String text, String contentBase64) {
-        if (!byFile) {
-            if (!StringUtils.hasText(text)) {
-                throw new BizException(ErrorCode.PARAM_INVALID, "请先粘贴邀约内容");
-            }
-            if (text.length() > MAX_TEXT_CHARS) {
-                throw new BizException(ErrorCode.PARAM_INVALID,
-                        String.format("内容最长 %d 个字符（当前 %d），请只粘贴邀约相关的部分",
-                                MAX_TEXT_CHARS, text.length()));
-            }
-            return;
-        }
-
-        if (!ALLOWED_FILE_TYPES.contains(fileType)) {
-            throw new BizException(ErrorCode.FILE_TYPE_UNSUPPORTED,
-                    "只支持 PDF / DOCX / TXT / MD / PNG / JPG");
-        }
-        if (!StringUtils.hasText(contentBase64)) {
-            throw new BizException(ErrorCode.PARAM_INVALID, "上传文件时请提供文件内容");
-        }
-        // 不真解码：按 base64 长度估字节数（4 字符 → 3 字节），避免为了一次校验
-        // 在内存里再复制一份 10MB 的字节数组
-        long estimatedBytes = (long) contentBase64.length() * 3 / 4;
-        if (estimatedBytes > MAX_FILE_BYTES) {
-            throw new BizException(ErrorCode.FILE_TOO_LARGE,
-                    String.format("文件不能超过 %dMB", MAX_FILE_BYTES / 1024 / 1024));
-        }
-    }
-
-    /**
-     * 每用户每小时的识别次数限制。
-     * <p>
-     * ★ 计数在<b>调 AI 之前</b>就 +1，失败也照样占额度 —— 这是刻意的：
-     * 额度防的是 AI 调用成本，不是「成功的次数」。如果只在成功时计数，
-     * 一个把请求打到超时的脚本可以无限消耗模型 token。
-     * <p>
-     * Redis 不可用时放行（fail-open），与 {@code LoginAttemptServiceImpl} 同一套取舍：
-     * 限流组件故障不该升级成「功能全挂」。
-     */
-    private void checkQuota(Long userId) {
-        String key = PREFIX_QUOTA + userId;
-        try {
-            Long count = redis.opsForValue().increment(key);
-            if (count == null) {
-                return;
-            }
-            // 只在第一次设过期，后续不续期 —— 否则一直用的用户永远等不到窗口重置
-            if (count == 1L) {
-                redis.expire(key, Duration.ofHours(1));
-            }
-            if (count > MAX_PER_HOUR) {
-                log.warn("邀约识别触发限流 userId={} count={}", userId, count);
-                throw new BizException(ErrorCode.TOO_MANY_REQUESTS,
-                        String.format("识别次数太频繁，每小时最多 %d 次，请稍后再试", MAX_PER_HOUR));
-            }
-        } catch (BizException e) {
-            throw e;
-        } catch (Exception e) {
-            log.error("邀约识别限流检查失败（Redis 不可用？），本次放行 userId={}", userId, e);
-        }
-    }
-
     // ---------- 小工具 ----------
-
-    private static String trimToNull(String value) {
-        if (value == null) {
-            return null;
-        }
-        String trimmed = value.trim();
-        return trimmed.isEmpty() ? null : trimmed;
-    }
 
     /** 有效字符数：不含空白，前端拿来显示「已读取 N 字」 */
     private static int countChars(String text) {
