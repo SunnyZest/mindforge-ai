@@ -2,11 +2,9 @@ package com.zest.mindforgeai.service.impl;
 
 import com.zest.mindforgeai.client.ai.chat.dto.ChatRequest;
 import com.zest.mindforgeai.client.ai.chat.dto.ChatResponse;
-import com.zest.mindforgeai.client.ai.chat.dto.RagSource;
 import com.zest.mindforgeai.client.ai.chat.dto.HistoryItem;
 import com.zest.mindforgeai.client.ai.chat.dto.SearchRequest;
 import com.zest.mindforgeai.client.ai.chat.dto.SearchResponse;
-import com.zest.mindforgeai.client.ai.chat.dto.ToolTraceItem;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.zest.mindforgeai.client.AiServiceClient;
 import com.zest.mindforgeai.common.constant.AiQuotaScene;
@@ -15,7 +13,6 @@ import com.zest.mindforgeai.common.constant.ChatConstants;
 import com.zest.mindforgeai.common.constant.ErrorCode;
 import com.zest.mindforgeai.common.exception.BizException;
 import com.zest.mindforgeai.mapper.ChatMessageMapper;
-import com.zest.mindforgeai.mapper.ConversationMapper;
 import com.zest.mindforgeai.pojo.dto.RagFeedbackDTO;
 import com.zest.mindforgeai.pojo.dto.RagSearchDTO;
 import com.zest.mindforgeai.pojo.dto.SendMessageDTO;
@@ -30,6 +27,8 @@ import com.zest.mindforgeai.service.AiQuotaService;
 import com.zest.mindforgeai.service.ChatService;
 import com.zest.mindforgeai.service.ConversationService;
 import com.zest.mindforgeai.service.KnowledgeBaseService;
+import com.zest.mindforgeai.service.support.chat.ChatMessageStore;
+import com.zest.mindforgeai.service.support.chat.ChatStreamBridge;
 import com.zest.mindforgeai.service.support.chat.ChatToolTraceStore;
 import com.zest.mindforgeai.service.support.chat.RagSourceResolver;
 import com.zest.mindforgeai.security.util.SecurityUtils;
@@ -38,9 +37,6 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 import java.time.LocalDateTime;
-import java.util.ArrayList;
-import java.util.Collections;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -59,7 +55,7 @@ public class ChatServiceImpl implements ChatService {
     private final KnowledgeBaseService knowledgeBaseService;
     private final AiServiceClient aiClient;
     private final ChatMessageMapper messageMapper;
-    private final ConversationMapper conversationMapper;
+    private final ChatMessageStore messageStore;
     private final RagSourceResolver ragSourceResolver;
     private final ChatToolTraceStore toolTraceStore;
     private final AuditService auditService;
@@ -69,7 +65,7 @@ public class ChatServiceImpl implements ChatService {
                            KnowledgeBaseService knowledgeBaseService,
                            AiServiceClient aiClient,
                            ChatMessageMapper messageMapper,
-                           ConversationMapper conversationMapper,
+                           ChatMessageStore messageStore,
                            RagSourceResolver ragSourceResolver,
                            ChatToolTraceStore toolTraceStore,
                            AuditService auditService,
@@ -78,7 +74,7 @@ public class ChatServiceImpl implements ChatService {
         this.knowledgeBaseService = knowledgeBaseService;
         this.aiClient = aiClient;
         this.messageMapper = messageMapper;
-        this.conversationMapper = conversationMapper;
+        this.messageStore = messageStore;
         this.ragSourceResolver = ragSourceResolver;
         this.toolTraceStore = toolTraceStore;
         this.auditService = auditService;
@@ -110,10 +106,10 @@ public class ChatServiceImpl implements ChatService {
         aiQuotaService.consume(AiQuotaScene.CHAT, userId);
 
         // ① 存用户消息
-        saveMessage(conversationId, userId, ChatConstants.ROLE_USER, dto.getMessage(), null);
+        messageStore.save(conversationId, userId, ChatConstants.ROLE_USER, dto.getMessage(), null);
 
         // ② 取最近几轮历史（在存完用户消息之后取，这样上下文是完整的）
-        List<HistoryItem> history = loadHistory(conversationId);
+        List<HistoryItem> history = messageStore.loadHistory(conversationId);
 
         // ③ 调 AI 服务 —— 这一步不占数据库事务
         boolean enableAgent = Boolean.TRUE.equals(dto.getEnableAgent());
@@ -131,13 +127,13 @@ public class ChatServiceImpl implements ChatService {
 
         // ④ 存助手消息 + 引用（含 Agent 工具调度轨迹独立垂直分表持久化，主表 tool_trace_json 存 null 避免 InnoDB 溢出页）
         List<ChatToolTraceVO> toolTrace = toolTraceStore.toVOs(data.toolTrace());
-        Long assistantId = saveMessage(conversationId, userId, ChatConstants.ROLE_ASSISTANT,
-                data.answer(), conversation.getModelName(), null);
+        Long assistantId = messageStore.save(conversationId, userId, ChatConstants.ROLE_ASSISTANT,
+                data.answer(), conversation.getModelName());
         toolTraceStore.save(assistantId, toolTrace);
         List<SourceVO> sources = ragSourceResolver.saveSources(assistantId, data.sources());
 
         // ⑤ 会话的 updated_at 要更新，否则列表排序不对
-        touchConversation(conversationId);
+        messageStore.touch(conversationId);
 
         log.info("[method=sendMessage] 对话完成 conversationId={} 用户消息 {} 字，回答 {} 字，引用 {} 条，工具轨迹 {} 条",
                 conversationId, dto.getMessage().length(),
@@ -186,17 +182,14 @@ public class ChatServiceImpl implements ChatService {
 
         // ① 存用户消息 —— 和同步版一致：先落库再调 AI。
         //    这样即使 AI 全程失败，用户刷新后也看得到自己发过什么。
-        saveMessage(conversationId, userId, ChatConstants.ROLE_USER, dto.getMessage(), null);
+        messageStore.save(conversationId, userId, ChatConstants.ROLE_USER, dto.getMessage(), null);
 
         // ② 取历史（在存完用户消息之后取，上下文才完整）
-        List<HistoryItem> history = loadHistory(conversationId);
+        List<HistoryItem> history = messageStore.loadHistory(conversationId);
 
-        // ③ 累积器与事件桥接：由 ChatStreamBridge 管理状态流转与最终落库
+        // ③ 事件桥接：由 ChatStreamBridge 累积流式事件并在 done 时统一落库
         boolean enableAgent = Boolean.TRUE.equals(dto.getEnableAgent());
         String effectiveKbIds = resolveEffectiveKbIds(kbId, enableAgent);
-
-        com.zest.mindforgeai.client.ai.chat.ChatStreamHandler bridge = new ChatStreamBridge(
-                conversationId, userId, conversation.getModelName(), handler);
 
         aiClient.chatStream(new ChatRequest(
                 String.valueOf(userId),
@@ -207,130 +200,9 @@ public class ChatServiceImpl implements ChatService {
                 Boolean.TRUE.equals(dto.getEnableRerank()),
                 dto.getPromptId(),
                 history,
-                enableAgent), bridge);
-    }
-
-    private class ChatStreamBridge implements com.zest.mindforgeai.client.ai.chat.ChatStreamHandler {
-        private final Long conversationId;
-        private final Long userId;
-        private final String modelName;
-        private final ChatStreamHandler handler;
-        private final List<RagSource> collected = new ArrayList<>();
-        private final List<ChatToolTraceVO> collectedTraces = new ArrayList<>();
-        private final Map<String, ChatToolTraceVO> traceByCallId = new HashMap<>();
-        private final StringBuilder streamed = new StringBuilder();
-
-        ChatStreamBridge(Long conversationId, Long userId, String modelName, ChatStreamHandler handler) {
-            this.conversationId = conversationId;
-            this.userId = userId;
-            this.modelName = modelName;
-            this.handler = handler;
-        }
-
-        @Override
-        public void onSources(List<RagSource> sources,
-                              boolean hasContext, boolean contextTruncated) {
-            collected.clear();
-            if (sources != null) {
-                collected.addAll(sources);
-            }
-            handler.onSources(ragSourceResolver.toSourceVOs(sources), hasContext, contextTruncated);
-        }
-
-        @Override
-        public void onToolCall(String callId, String toolName, String displayName,
-                               String toolType, Map<String, Object> arguments, Integer step) {
-            String safeCallId = StringUtils.hasText(callId) ? callId.trim() : ("call_" + (collectedTraces.size() + 1));
-            ChatToolTraceVO trace = new ChatToolTraceVO()
-                    .setCallId(safeCallId)
-                    .setToolName(toolName)
-                    .setDisplayName(StringUtils.hasText(displayName) ? displayName : toolName)
-                    .setToolType(StringUtils.hasText(toolType) ? toolType : "BUILTIN")
-                    .setArguments(arguments != null ? arguments : Map.of())
-                    .setStep(Objects.requireNonNullElse(step, 1))
-                    .setStatus("running");
-            collectedTraces.add(trace);
-            traceByCallId.put(safeCallId, trace);
-            if (StringUtils.hasText(callId)) {
-                traceByCallId.put(callId.trim(), trace);
-            }
-            handler.onToolCall(safeCallId, toolName, displayName, toolType, arguments, step);
-        }
-
-        @Override
-        public void onToolResult(String callId, String toolName, String displayName,
-                                 boolean success, int durationMs, String summary, Integer step) {
-            String trimmedCallId = StringUtils.hasText(callId) ? callId.trim() : null;
-            ChatToolTraceVO trace = trimmedCallId != null ? traceByCallId.get(trimmedCallId) : null;
-            if (trace == null && !collectedTraces.isEmpty()) {
-                for (int i = collectedTraces.size() - 1; i >= 0; i--) {
-                    ChatToolTraceVO candidate = collectedTraces.get(i);
-                    if (Objects.equals(candidate.getToolName(), toolName) && "running".equalsIgnoreCase(candidate.getStatus())) {
-                        trace = candidate;
-                        break;
-                    }
-                }
-            }
-            if (trace == null) {
-                String safeCallId = trimmedCallId != null ? trimmedCallId : ("call_" + (collectedTraces.size() + 1));
-                trace = new ChatToolTraceVO()
-                        .setCallId(safeCallId)
-                        .setToolName(toolName)
-                        .setDisplayName(StringUtils.hasText(displayName) ? displayName : toolName)
-                        .setToolType("BUILTIN")
-                        .setArguments(Map.of())
-                        .setStep(Objects.requireNonNullElse(step, 1));
-                collectedTraces.add(trace);
-                traceByCallId.put(safeCallId, trace);
-            }
-            trace.setStatus(success ? "success" : "error")
-                    .setDurationMs(durationMs)
-                    .setSummary(summary);
-            handler.onToolResult(trace.getCallId(), toolName, displayName, success, durationMs, summary, step);
-        }
-
-        @Override
-        public void onDelta(String text) {
-            streamed.append(text);
-            handler.onDelta(text);
-        }
-
-        @Override
-        public void onDone(String fullAnswer, boolean hasAnswer) {
-            onDone(fullAnswer, hasAnswer, List.of());
-        }
-
-        @Override
-        public void onDone(String fullAnswer, boolean hasAnswer, List<ToolTraceItem> doneTraces) {
-            String answer = fullAnswer != null ? fullAnswer : streamed.toString();
-
-            // 双保险：若 stream 过程中未收到实时 tool_call/tool_result 事件，以 done 携带的完整轨迹兜底
-            if (collectedTraces.isEmpty()) {
-                collectedTraces.addAll(toolTraceStore.toVOs(doneTraces));
-            } else {
-                toolTraceStore.mergeDone(collectedTraces, doneTraces);
-            }
-            toolTraceStore.closeDangling(collectedTraces);
-
-            Long assistantId = saveMessage(conversationId, userId,
-                    ChatConstants.ROLE_ASSISTANT, answer, modelName,
-                    null);
-            toolTraceStore.save(assistantId, collectedTraces);
-            List<SourceVO> sources = ragSourceResolver.saveSources(assistantId, collected);
-            touchConversation(conversationId);
-
-            log.info("[method=chatStream] 流式对话完成 conversationId={} 回答 {} 字，引用 {} 条，工具轨迹 {} 条",
-                    conversationId, answer.length(), sources.size(), collectedTraces.size());
-
-            handler.onDone(String.valueOf(assistantId), answer, hasAnswer, collectedTraces);
-        }
-
-        @Override
-        public void onError(int code, String message) {
-            log.warn("[method=chatStream] 流式对话出错 conversationId={} code={} message={}（已输出 {} 字，未落库）",
-                    conversationId, code, message, streamed.length());
-            handler.onError(code, message);
-        }
+                enableAgent),
+                new ChatStreamBridge(conversationId, userId, conversation.getModelName(),
+                        handler, messageStore, toolTraceStore, ragSourceResolver));
     }
 
     @Override
@@ -416,62 +288,6 @@ public class ChatServiceImpl implements ChatService {
      */
     private Conversation requireChattable(Long conversationId) {
         return conversationService.requireOwned(conversationId);
-    }
-
-    private Long saveMessage(Long conversationId, Long userId, String role,
-                             String content, String modelName) {
-        return saveMessage(conversationId, userId, role, content, modelName, null);
-    }
-
-    private Long saveMessage(Long conversationId, Long userId, String role,
-                             String content, String modelName, String toolTraceJson) {
-        ChatMessage message = new ChatMessage()
-                .setConversationId(conversationId)
-                .setUserId(userId)
-                .setRole(role)
-                .setContent(content == null ? "" : content)
-                .setModelName(modelName)
-                .setToolTraceJson(toolTraceJson)
-                .setCreatedAt(LocalDateTime.now());
-        messageMapper.insert(message);
-        return message.getId();
-    }
-
-    /**
-     * 取最近几轮历史，转成 AI 服务要的格式（时间正序）。
-     * <p>
-     * 先倒序取 N 条再翻回来 —— 直接正序取会拿到「最早的几条」，
-     * 那对多轮对话没用。
-     */
-    private List<HistoryItem> loadHistory(Long conversationId) {
-        int limit = ChatConstants.MAX_HISTORY_ROUNDS * 2;
-
-        List<ChatMessage> recent = messageMapper.selectList(
-                Wrappers.<ChatMessage>lambdaQuery()
-                        .eq(ChatMessage::getConversationId, conversationId)
-                        .in(ChatMessage::getRole, List.of(ChatConstants.ROLE_USER,
-                                ChatConstants.ROLE_ASSISTANT))
-                        .orderByDesc(ChatMessage::getId)
-                        .last("LIMIT " + limit));
-
-        if (recent.isEmpty()) {
-            return List.of();
-        }
-        Collections.reverse(recent);
-
-        // AI 服务那边只认 user / assistant（小写）
-        return recent.stream()
-                .map(m -> new HistoryItem(
-                        ChatConstants.ROLE_USER.equals(m.getRole()) ? "user" : "assistant",
-                        m.getContent()))
-                .toList();
-    }
-
-    /** 会话列表按 updated_at 排序，所以每次对话后要把它顶上去 */
-    private void touchConversation(Long conversationId) {
-        conversationMapper.update(null, Wrappers.<Conversation>lambdaUpdate()
-                .eq(Conversation::getId, conversationId)
-                .set(Conversation::getUpdatedAt, LocalDateTime.now()));
     }
 
     private Long parseRequiredId(String value, String fieldName) {
