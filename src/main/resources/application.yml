@@ -142,6 +142,13 @@ mindforge:
     per-user-quota-mb: ${MINDFORGE_STORAGE_PER_USER_QUOTA_MB:500}
     per-user-max-files: ${MINDFORGE_STORAGE_PER_USER_MAX_FILES:2000}
 
+  # 性能耗时统计：AI 调用 / 异步长任务 / 关键 HTTP 接口。
+  # 采集只在内存累加，flush-interval-ms 到了才落库；retention-days 控制分钟桶保留期。
+  perf-metrics:
+    enabled: ${MINDFORGE_PERF_METRICS_ENABLED:true}
+    retention-days: ${MINDFORGE_PERF_METRICS_RETENTION_DAYS:90}
+    flush-interval-ms: ${MINDFORGE_PERF_METRICS_FLUSH_INTERVAL_MS:60000}
+
   # 高危操作告警（mindforge.alert.*）。
   #   webhook-url   告警外推地址（企业微信 / 钉钉自定义机器人的 text 格式）。
   #                 留空 = 只入库不外推；生产建议配置，否则又回到「没人主动看等于没有」。

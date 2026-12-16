@@ -1,0 +1,130 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.zest.mindforgeai.mapper.PerfMetricBucketMapper">
+
+    <!--
+      性能耗时聚合查询。
+
+      1. 时间范围一律左闭右开：bucket_start >= from AND bucket_start < to。
+      2. 直方图是 24 元素 JSON，用 JSON_TABLE 在 SQL 侧展开后按桶求和，
+         避免把明细行拉到 Java 再循环。idx 是 FOR ORDINALITY，从 1 开始，
+         Java 侧减 1 后：0-11 成功桶，12-23 失败桶。
+      3. SUM 全部 IFNULL 兜底，空区间返回 0 而不是 null。
+    -->
+
+    <select id="selectForUpdate" resultType="com.zest.mindforgeai.pojo.entity.PerfMetricBucket">
+        SELECT *
+        FROM perf_metric_bucket
+        WHERE metric_type = #{type}
+          AND metric_name = #{name}
+          AND bucket_start = #{bucketStart}
+        FOR UPDATE
+    </select>
+
+    <delete id="deleteBefore">
+        DELETE FROM perf_metric_bucket
+        WHERE bucket_start &lt; #{threshold}
+    </delete>
+
+    <select id="selectTotalsByType" resultType="com.zest.mindforgeai.pojo.dto.PerfTotalsRow">
+        SELECT
+            metric_type                          AS name,
+            IFNULL(SUM(sample_count), 0)         AS sampleCount,
+            IFNULL(SUM(success_count), 0)        AS successCount,
+            IFNULL(SUM(failure_count), 0)        AS failureCount,
+            IFNULL(SUM(duration_sum_ms), 0)      AS durationSumMs,
+            IFNULL(MAX(max_ms), 0)               AS maxMs
+        FROM perf_metric_bucket
+        WHERE bucket_start &gt;= #{from}
+          AND bucket_start &lt; #{to}
+        GROUP BY metric_type
+        ORDER BY metric_type
+    </select>
+
+    <select id="selectTotalsByName" resultType="com.zest.mindforgeai.pojo.dto.PerfTotalsRow">
+        SELECT
+            metric_name                          AS name,
+            IFNULL(SUM(sample_count), 0)         AS sampleCount,
+            IFNULL(SUM(success_count), 0)        AS successCount,
+            IFNULL(SUM(failure_count), 0)        AS failureCount,
+            IFNULL(SUM(duration_sum_ms), 0)      AS durationSumMs,
+            IFNULL(MAX(max_ms), 0)               AS maxMs
+        FROM perf_metric_bucket
+        WHERE metric_type = #{type}
+          AND bucket_start &gt;= #{from}
+          AND bucket_start &lt; #{to}
+        GROUP BY metric_name
+        ORDER BY sampleCount DESC
+    </select>
+
+    <select id="selectTotalsByTime" resultType="com.zest.mindforgeai.pojo.dto.PerfTotalsRow">
+        SELECT
+            <choose>
+                <when test="hourly">DATE_FORMAT(bucket_start, '%Y-%m-%d %H:00')</when>
+                <otherwise>DATE_FORMAT(bucket_start, '%Y-%m-%d')</otherwise>
+            </choose>                             AS name,
+            IFNULL(SUM(sample_count), 0)         AS sampleCount,
+            IFNULL(SUM(success_count), 0)        AS successCount,
+            IFNULL(SUM(failure_count), 0)        AS failureCount,
+            IFNULL(SUM(duration_sum_ms), 0)      AS durationSumMs,
+            IFNULL(MAX(max_ms), 0)               AS maxMs
+        FROM perf_metric_bucket
+        WHERE metric_type = #{type}
+          AND bucket_start &gt;= #{from}
+          AND bucket_start &lt; #{to}
+        GROUP BY name
+        ORDER BY name
+    </select>
+
+    <select id="selectBucketCountsByType" resultType="com.zest.mindforgeai.pojo.dto.PerfBucketCountRow">
+        SELECT
+            t.metric_type               AS name,
+            j.idx                       AS bucketIndex,
+            IFNULL(SUM(j.cnt), 0)       AS sampleCount
+        FROM perf_metric_bucket t
+        JOIN JSON_TABLE(
+                t.histogram,
+                '$[*]' COLUMNS (idx FOR ORDINALITY, cnt BIGINT PATH '$')
+             ) j ON TRUE
+        WHERE t.bucket_start &gt;= #{from}
+          AND t.bucket_start &lt; #{to}
+        GROUP BY t.metric_type, j.idx
+    </select>
+
+    <select id="selectBucketCountsByName" resultType="com.zest.mindforgeai.pojo.dto.PerfBucketCountRow">
+        SELECT
+            t.metric_name               AS name,
+            j.idx                       AS bucketIndex,
+            IFNULL(SUM(j.cnt), 0)       AS sampleCount
+        FROM perf_metric_bucket t
+        JOIN JSON_TABLE(
+                t.histogram,
+                '$[*]' COLUMNS (idx FOR ORDINALITY, cnt BIGINT PATH '$')
+             ) j ON TRUE
+        WHERE t.metric_type = #{type}
+          AND t.bucket_start &gt;= #{from}
+          AND t.bucket_start &lt; #{to}
+        GROUP BY t.metric_name, j.idx
+    </select>
+
+    <select id="selectBucketCountsByTime" resultType="com.zest.mindforgeai.pojo.dto.PerfBucketCountRow">
+        SELECT
+            <choose>
+                <when test="hourly">DATE_FORMAT(t.bucket_start, '%Y-%m-%d %H:00')</when>
+                <otherwise>DATE_FORMAT(t.bucket_start, '%Y-%m-%d')</otherwise>
+            </choose>                   AS name,
+            j.idx                       AS bucketIndex,
+            IFNULL(SUM(j.cnt), 0)       AS sampleCount
+        FROM perf_metric_bucket t
+        JOIN JSON_TABLE(
+                t.histogram,
+                '$[*]' COLUMNS (idx FOR ORDINALITY, cnt BIGINT PATH '$')
+             ) j ON TRUE
+        WHERE t.metric_type = #{type}
+          AND t.bucket_start &gt;= #{from}
+          AND t.bucket_start &lt; #{to}
+        GROUP BY name, j.idx
+        ORDER BY name
+    </select>
+</mapper>
