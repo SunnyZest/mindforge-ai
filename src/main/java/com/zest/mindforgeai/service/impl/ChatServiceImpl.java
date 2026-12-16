@@ -8,8 +8,6 @@ import com.zest.mindforgeai.client.ai.chat.dto.SearchRequest;
 import com.zest.mindforgeai.client.ai.chat.dto.SearchResponse;
 import com.zest.mindforgeai.client.ai.chat.dto.ToolTraceItem;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.zest.mindforgeai.client.AiServiceClient;
 import com.zest.mindforgeai.common.constant.AiQuotaScene;
 import com.zest.mindforgeai.common.constant.AuditConstants;
@@ -17,13 +15,11 @@ import com.zest.mindforgeai.common.constant.ChatConstants;
 import com.zest.mindforgeai.common.constant.ErrorCode;
 import com.zest.mindforgeai.common.exception.BizException;
 import com.zest.mindforgeai.mapper.ChatMessageMapper;
-import com.zest.mindforgeai.mapper.ChatMessageToolTraceMapper;
 import com.zest.mindforgeai.mapper.ConversationMapper;
 import com.zest.mindforgeai.pojo.dto.RagFeedbackDTO;
 import com.zest.mindforgeai.pojo.dto.RagSearchDTO;
 import com.zest.mindforgeai.pojo.dto.SendMessageDTO;
 import com.zest.mindforgeai.pojo.entity.ChatMessage;
-import com.zest.mindforgeai.pojo.entity.ChatMessageToolTrace;
 import com.zest.mindforgeai.pojo.entity.Conversation;
 import com.zest.mindforgeai.pojo.vo.ChatToolTraceVO;
 import com.zest.mindforgeai.pojo.vo.RagSearchVO;
@@ -34,6 +30,7 @@ import com.zest.mindforgeai.service.AiQuotaService;
 import com.zest.mindforgeai.service.ChatService;
 import com.zest.mindforgeai.service.ConversationService;
 import com.zest.mindforgeai.service.KnowledgeBaseService;
+import com.zest.mindforgeai.service.support.chat.ChatToolTraceStore;
 import com.zest.mindforgeai.service.support.chat.RagSourceResolver;
 import com.zest.mindforgeai.security.util.SecurityUtils;
 import lombok.extern.slf4j.Slf4j;
@@ -62,33 +59,30 @@ public class ChatServiceImpl implements ChatService {
     private final KnowledgeBaseService knowledgeBaseService;
     private final AiServiceClient aiClient;
     private final ChatMessageMapper messageMapper;
-    private final ChatMessageToolTraceMapper toolTraceMapper;
     private final ConversationMapper conversationMapper;
     private final RagSourceResolver ragSourceResolver;
+    private final ChatToolTraceStore toolTraceStore;
     private final AuditService auditService;
     private final AiQuotaService aiQuotaService;
-    private final ObjectMapper objectMapper;
 
     public ChatServiceImpl(ConversationService conversationService,
                            KnowledgeBaseService knowledgeBaseService,
                            AiServiceClient aiClient,
                            ChatMessageMapper messageMapper,
-                           ChatMessageToolTraceMapper toolTraceMapper,
                            ConversationMapper conversationMapper,
                            RagSourceResolver ragSourceResolver,
+                           ChatToolTraceStore toolTraceStore,
                            AuditService auditService,
-                           AiQuotaService aiQuotaService,
-                           ObjectMapper objectMapper) {
+                           AiQuotaService aiQuotaService) {
         this.conversationService = conversationService;
         this.knowledgeBaseService = knowledgeBaseService;
         this.aiClient = aiClient;
         this.messageMapper = messageMapper;
-        this.toolTraceMapper = toolTraceMapper;
         this.conversationMapper = conversationMapper;
         this.ragSourceResolver = ragSourceResolver;
+        this.toolTraceStore = toolTraceStore;
         this.auditService = auditService;
         this.aiQuotaService = aiQuotaService;
-        this.objectMapper = objectMapper;
     }
 
     /**
@@ -136,10 +130,10 @@ public class ChatServiceImpl implements ChatService {
                 enableAgent));
 
         // ④ 存助手消息 + 引用（含 Agent 工具调度轨迹独立垂直分表持久化，主表 tool_trace_json 存 null 避免 InnoDB 溢出页）
-        List<ChatToolTraceVO> toolTrace = toToolTraceVOs(data.toolTrace());
+        List<ChatToolTraceVO> toolTrace = toolTraceStore.toVOs(data.toolTrace());
         Long assistantId = saveMessage(conversationId, userId, ChatConstants.ROLE_ASSISTANT,
                 data.answer(), conversation.getModelName(), null);
-        saveToolTraces(assistantId, toolTrace);
+        toolTraceStore.save(assistantId, toolTrace);
         List<SourceVO> sources = ragSourceResolver.saveSources(assistantId, data.sources());
 
         // ⑤ 会话的 updated_at 要更新，否则列表排序不对
@@ -311,23 +305,17 @@ public class ChatServiceImpl implements ChatService {
             String answer = fullAnswer != null ? fullAnswer : streamed.toString();
 
             // 双保险：若 stream 过程中未收到实时 tool_call/tool_result 事件，以 done 携带的完整轨迹兜底
-            if (collectedTraces.isEmpty() && doneTraces != null && !doneTraces.isEmpty()) {
-                collectedTraces.addAll(toToolTraceVOs(doneTraces));
-            } else if (doneTraces != null && !doneTraces.isEmpty()) {
-                mergeDoneTraces(doneTraces);
+            if (collectedTraces.isEmpty()) {
+                collectedTraces.addAll(toolTraceStore.toVOs(doneTraces));
+            } else {
+                toolTraceStore.mergeDone(collectedTraces, doneTraces);
             }
-
-            // 兜底保护：确保所有持久化的工具轨迹不会以 running 悬挂状态入库（避免历史回放卡在加载动画）
-            for (ChatToolTraceVO trace : collectedTraces) {
-                if ("running".equalsIgnoreCase(trace.getStatus())) {
-                    trace.setStatus("error").setSummary("执行中断未返回结果");
-                }
-            }
+            toolTraceStore.closeDangling(collectedTraces);
 
             Long assistantId = saveMessage(conversationId, userId,
                     ChatConstants.ROLE_ASSISTANT, answer, modelName,
                     null);
-            saveToolTraces(assistantId, collectedTraces);
+            toolTraceStore.save(assistantId, collectedTraces);
             List<SourceVO> sources = ragSourceResolver.saveSources(assistantId, collected);
             touchConversation(conversationId);
 
@@ -335,44 +323,6 @@ public class ChatServiceImpl implements ChatService {
                     conversationId, answer.length(), sources.size(), collectedTraces.size());
 
             handler.onDone(String.valueOf(assistantId), answer, hasAnswer, collectedTraces);
-        }
-
-        private void mergeDoneTraces(List<ToolTraceItem> doneTraces) {
-            Map<String, ChatToolTraceVO> existingMap = new HashMap<>();
-            for (ChatToolTraceVO trace : collectedTraces) {
-                if (StringUtils.hasText(trace.getCallId())) {
-                    existingMap.put(trace.getCallId(), trace);
-                }
-            }
-            for (ToolTraceItem item : doneTraces) {
-                String callId = item.callId();
-                if (StringUtils.hasText(callId) && existingMap.containsKey(callId)) {
-                    ChatToolTraceVO trace = existingMap.get(callId);
-                    if ("running".equalsIgnoreCase(trace.getStatus())) {
-                        trace.setStatus(Boolean.FALSE.equals(item.success()) ? "error" : "success");
-                    }
-                    if (trace.getDurationMs() == null || trace.getDurationMs() == 0) {
-                        trace.setDurationMs(item.durationMs());
-                    }
-                    if (!StringUtils.hasText(trace.getSummary())) {
-                        trace.setSummary(item.summary());
-                    }
-                    if (trace.getArguments() == null || trace.getArguments().isEmpty()) {
-                        trace.setArguments(item.arguments() != null ? item.arguments() : Map.of());
-                    }
-                } else {
-                    collectedTraces.add(new ChatToolTraceVO()
-                            .setCallId(StringUtils.hasText(item.callId()) ? item.callId() : ("call_" + (collectedTraces.size() + 1)))
-                            .setToolName(item.toolName())
-                            .setDisplayName(StringUtils.hasText(item.displayName()) ? item.displayName() : item.toolName())
-                            .setToolType(StringUtils.hasText(item.toolType()) ? item.toolType() : "BUILTIN")
-                            .setArguments(item.arguments() != null ? item.arguments() : Map.of())
-                            .setStep(Objects.requireNonNullElse(item.step(), 1))
-                            .setStatus(Boolean.FALSE.equals(item.success()) ? "error" : "success")
-                            .setDurationMs(item.durationMs())
-                            .setSummary(item.summary()));
-                }
-            }
         }
 
         @Override
@@ -485,86 +435,6 @@ public class ChatServiceImpl implements ChatService {
                 .setCreatedAt(LocalDateTime.now());
         messageMapper.insert(message);
         return message.getId();
-    }
-
-    private List<ChatToolTraceVO> toToolTraceVOs(List<ToolTraceItem> items) {
-        if (items == null || items.isEmpty()) {
-            return List.of();
-        }
-        List<ChatToolTraceVO> list = new ArrayList<>(items.size());
-        for (ToolTraceItem item : items) {
-            list.add(new ChatToolTraceVO()
-                    .setCallId(StringUtils.hasText(item.callId()) ? item.callId() : ("call_" + (list.size() + 1)))
-                    .setToolName(item.toolName())
-                    .setDisplayName(StringUtils.hasText(item.displayName()) ? item.displayName() : item.toolName())
-                    .setToolType(StringUtils.hasText(item.toolType()) ? item.toolType() : "BUILTIN")
-                    .setArguments(item.arguments() != null ? item.arguments() : Map.of())
-                    .setStep(Objects.requireNonNullElse(item.step(), 1))
-                    .setStatus(Boolean.FALSE.equals(item.success()) ? "error" : "success")
-                    .setDurationMs(item.durationMs())
-                    .setSummary(item.summary()));
-        }
-        return list;
-    }
-
-    private String serializeToolTrace(List<ChatToolTraceVO> traceList) {
-        if (traceList == null || traceList.isEmpty()) {
-            return null;
-        }
-        try {
-            return objectMapper.writeValueAsString(traceList);
-        } catch (JsonProcessingException e) {
-            log.warn("序列化 Agent 工具调度轨迹失败，本次不落库轨迹：{}", e.getMessage());
-            return null;
-        }
-    }
-
-    private void saveToolTraces(Long messageId, List<ChatToolTraceVO> traces) {
-        if (messageId == null || traces == null || traces.isEmpty()) {
-            return;
-        }
-        int order = 1;
-        for (ChatToolTraceVO trace : traces) {
-            ChatMessageToolTrace entity = new ChatMessageToolTrace();
-            entity.setMessageId(messageId);
-            String toolName = StringUtils.hasText(trace.getToolName()) ? trace.getToolName() : trace.getName();
-            entity.setToolName(truncateSummary(toolName != null ? toolName : "unknown_tool", 64));
-            entity.setDisplayName(truncateSummary(trace.getDisplayName(), 64));
-            String status = trace.getStatus();
-            if ("error".equalsIgnoreCase(status)) {
-                status = "failed";
-            } else if (!StringUtils.hasText(status)) {
-                status = "success";
-            }
-            entity.setToolStatus(truncateSummary(status, 20));
-
-            String inputStr = trace.getInput();
-            if (!StringUtils.hasText(inputStr) && trace.getArguments() != null && !trace.getArguments().isEmpty()) {
-                try {
-                    inputStr = objectMapper.writeValueAsString(trace.getArguments());
-                } catch (Exception ignore) {
-                    inputStr = String.valueOf(trace.getArguments());
-                }
-            }
-            entity.setInputSummary(truncateSummary(inputStr, 200));
-
-            String outputStr = StringUtils.hasText(trace.getOutputSummary()) ? trace.getOutputSummary() : trace.getSummary();
-            entity.setOutputSummary(truncateSummary(outputStr, 300));
-
-            entity.setCostMs(trace.getCostMs() != null ? trace.getCostMs() : (trace.getDurationMs() != null ? trace.getDurationMs() : 0));
-            entity.setStepOrder(trace.getStep() != null ? trace.getStep() : order);
-            entity.setCreatedAt(LocalDateTime.now());
-            toolTraceMapper.insert(entity);
-            order++;
-        }
-    }
-
-    private String truncateSummary(String text, int maxLength) {
-        if (!StringUtils.hasText(text)) {
-            return null;
-        }
-        String trimmed = text.trim();
-        return trimmed.length() <= maxLength ? trimmed : trimmed.substring(0, maxLength);
     }
 
     /**
