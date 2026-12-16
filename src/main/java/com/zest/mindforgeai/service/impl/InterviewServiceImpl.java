@@ -2,21 +2,18 @@ package com.zest.mindforgeai.service.impl;
 
 import com.zest.mindforgeai.client.ai.interview.dto.InterviewAnalyzeRequest;
 import com.zest.mindforgeai.client.ai.interview.dto.InterviewAnalyzeResponse;
-import com.zest.mindforgeai.client.ai.interview.dto.InterviewCommunication;
 import com.zest.mindforgeai.client.ai.interview.dto.InterviewGenerateRequest;
 import com.zest.mindforgeai.client.ai.interview.dto.InterviewGenerateResponse;
 import com.zest.mindforgeai.client.ai.interview.dto.InterviewGeneratedQuestion;
 import com.zest.mindforgeai.client.ai.interview.dto.InterviewReportItem;
 import com.zest.mindforgeai.client.ai.interview.dto.InterviewReportRequest;
 import com.zest.mindforgeai.client.ai.interview.dto.InterviewReportResponse;
-import com.zest.mindforgeai.client.ai.interview.dto.InterviewTechnical;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.toolkit.support.SFunction;
 
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
-import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.zest.mindforgeai.client.AiServiceClient;
@@ -35,12 +32,10 @@ import com.zest.mindforgeai.pojo.dto.InterviewPracticeDTO;
 import com.zest.mindforgeai.pojo.entity.Interview;
 import com.zest.mindforgeai.pojo.entity.InterviewQuestion;
 import com.zest.mindforgeai.pojo.entity.InterviewReport;
-import com.zest.mindforgeai.pojo.vo.InterviewAnalysisVO;
 import com.zest.mindforgeai.pojo.vo.InterviewAnswerResultVO;
 import com.zest.mindforgeai.pojo.vo.InterviewDetailVO;
 import com.zest.mindforgeai.pojo.vo.InterviewMistakeStatsVO;
 import com.zest.mindforgeai.pojo.vo.InterviewMistakeVO;
-import com.zest.mindforgeai.pojo.vo.InterviewQuestionVO;
 import com.zest.mindforgeai.pojo.vo.InterviewReportVO;
 import com.zest.mindforgeai.pojo.vo.InterviewVO;
 import com.zest.mindforgeai.pojo.vo.JobDetailVO;
@@ -54,6 +49,8 @@ import com.zest.mindforgeai.service.KnowledgeBaseService;
 import com.zest.mindforgeai.service.RecycleBinService;
 import com.zest.mindforgeai.service.ResumeService;
 import com.zest.mindforgeai.service.support.interview.InterviewConcurrencyGuard;
+import com.zest.mindforgeai.service.support.interview.InterviewProgress;
+import com.zest.mindforgeai.service.support.interview.InterviewVoAssembler;
 import com.zest.mindforgeai.security.util.SecurityUtils;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -116,6 +113,7 @@ public class InterviewServiceImpl extends ServiceImpl<InterviewMapper, Interview
 
     private final InterviewQuestionMapper questionMapper;
     private final InterviewConcurrencyGuard concurrencyGuard;
+    private final InterviewVoAssembler assembler;
     private final InterviewReportMapper reportMapper;
     private final AiServiceClient aiServiceClient;
     private final AuditService auditService;
@@ -129,6 +127,7 @@ public class InterviewServiceImpl extends ServiceImpl<InterviewMapper, Interview
 
     public InterviewServiceImpl(InterviewQuestionMapper questionMapper,
                                 InterviewConcurrencyGuard concurrencyGuard,
+                                InterviewVoAssembler assembler,
                                 InterviewReportMapper reportMapper,
                                 AiServiceClient aiServiceClient,
                                 AuditService auditService,
@@ -141,6 +140,7 @@ public class InterviewServiceImpl extends ServiceImpl<InterviewMapper, Interview
                                 AiQuotaService aiQuotaService) {
         this.questionMapper = questionMapper;
         this.concurrencyGuard = concurrencyGuard;
+        this.assembler = assembler;
         this.reportMapper = reportMapper;
         this.aiServiceClient = aiServiceClient;
         this.auditService = auditService;
@@ -183,7 +183,7 @@ public class InterviewServiceImpl extends ServiceImpl<InterviewMapper, Interview
                        "difficulty", difficulty,
                        "questionCount", planned));
 
-        return toVO(interview, 0, 0, null);
+        return assembler.toVO(interview, 0, 0, null);
     }
 
     private record LinkedEntityInfo(Long resumeId, String resumeName, Long jobId, String jobTitle) {}
@@ -209,7 +209,7 @@ public class InterviewServiceImpl extends ServiceImpl<InterviewMapper, Interview
     private String resolveInterviewTitle(String customTitle, String jobTitle, String resumeName) {
         String title = StringUtils.hasText(customTitle)
                 ? customTitle.trim()
-                : defaultTitle(jobTitle, resumeName);
+                : assembler.defaultTitle(jobTitle, resumeName);
         if (title.length() > MAX_TITLE_LEN) {
             title = title.substring(0, MAX_TITLE_LEN);
         }
@@ -235,11 +235,11 @@ public class InterviewServiceImpl extends ServiceImpl<InterviewMapper, Interview
 
         // 一次查出这一页所有面试的题目（只取三个轻量列），在内存里算进度。
         // 比每行一次 count/avg 查询好得多，也不用为此写自定义 SQL。
-        Map<Long, Progress> progress = loadProgress(
+        Map<Long, InterviewProgress> progress = loadProgress(
                 result.getRecords().stream().map(Interview::getId).toList());
 
         List<InterviewVO> records = result.getRecords().stream()
-                .map(i -> toVO(i, progress))
+                .map(i -> assembler.toVO(i, progress))
                 .toList();
 
         return PageResultVO.of(result, records);
@@ -248,7 +248,7 @@ public class InterviewServiceImpl extends ServiceImpl<InterviewMapper, Interview
     @Override
     public InterviewDetailVO getDetail(Long id) {
         Interview interview = requireOwned(id);
-        return toDetailVO(interview, listQuestions(id));
+        return assembler.toDetailVO(interview, listQuestions(id));
     }
 
     @Override
@@ -441,7 +441,7 @@ public class InterviewServiceImpl extends ServiceImpl<InterviewMapper, Interview
                 String.valueOf(interviewId),
                 question.getQuestion(),
                 answer,
-                parseStringList(question.getExpectedPoints()),
+                assembler.parseStringList(question.getExpectedPoints()),
                 interview.getInterviewType()));
     }
 
@@ -469,8 +469,8 @@ public class InterviewServiceImpl extends ServiceImpl<InterviewMapper, Interview
         vo.setQuestionId(String.valueOf(question.getId()));
         vo.setQuestionNo(question.getQuestionNo());
         vo.setScore(data.score());
-        vo.setAnalysis(toAnalysisVO(data));
-        vo.setNextQuestion(next == null ? null : toNextQuestionVO(next));
+        vo.setAnalysis(assembler.toAnalysisVO(data));
+        vo.setNextQuestion(next == null ? null : assembler.toNextQuestionVO(next));
         vo.setAnsweredCount(answered);
         vo.setTotalCount(all.size());
         vo.setAllAnswered(next == null);
@@ -559,7 +559,7 @@ public class InterviewServiceImpl extends ServiceImpl<InterviewMapper, Interview
         if (report == null) {
             throw new BizException(ErrorCode.INTERVIEW_REPORT_NOT_FOUND);
         }
-        return toReportVO(report);
+        return assembler.toReportVO(report);
     }
 
     @Override
@@ -721,7 +721,7 @@ public class InterviewServiceImpl extends ServiceImpl<InterviewMapper, Interview
                 String.valueOf(interview.getId()),
                 question.getQuestion(),
                 answer,
-                parseStringList(question.getExpectedPoints()),
+                assembler.parseStringList(question.getExpectedPoints()),
                 interview.getInterviewType()));
 
         saveAnswer(question.getId(), answer, data);
@@ -754,8 +754,8 @@ public class InterviewServiceImpl extends ServiceImpl<InterviewMapper, Interview
         Double score = question.getScore() == null ? null : question.getScore().doubleValue();
         vo.setScore(score);
         vo.setMastered(question.getScore() != null && question.getScore().compareTo(MASTERY_THRESHOLD) >= 0);
-        vo.setAiAnalysis(toAnalysisVO(question.getAiAnalysis()));
-        vo.setExpectedPoints(parseStringList(question.getExpectedPoints()));
+        vo.setAiAnalysis(assembler.toAnalysisVO(question.getAiAnalysis()));
+        vo.setExpectedPoints(assembler.parseStringList(question.getExpectedPoints()));
         vo.setAnsweredAt(question.getAnsweredAt());
         return vo;
     }
@@ -887,7 +887,7 @@ public class InterviewServiceImpl extends ServiceImpl<InterviewMapper, Interview
      * 只 select 三个轻量列（不取题干），一次查完在内存里聚合 ——
      * 比每行一次 count/avg 好得多，也不用为此写自定义 SQL。
      */
-    private Map<Long, Progress> loadProgress(List<Long> interviewIds) {
+    private Map<Long, InterviewProgress> loadProgress(List<Long> interviewIds) {
         List<Long> ids = interviewIds.stream().filter(Objects::nonNull).distinct().toList();
         if (ids.isEmpty()) {
             return Map.of();
@@ -905,20 +905,20 @@ public class InterviewServiceImpl extends ServiceImpl<InterviewMapper, Interview
                                 InterviewQuestion::getScore)
                         .in(InterviewQuestion::getInterviewId, ids));
 
-        Map<Long, Progress> progress = new HashMap<>();
+        Map<Long, InterviewProgress> progress = new HashMap<>();
         for (InterviewQuestion q : questions) {
-            Progress before = progress.get(q.getInterviewId());
+            InterviewProgress before = progress.get(q.getInterviewId());
             int total = (before == null ? 0 : before.total()) + 1;
 
             // 没作答的只计入总数，不进分数累加
             if (q.getAnsweredAt() == null) {
-                progress.put(q.getInterviewId(), new Progress(total,
+                progress.put(q.getInterviewId(), new InterviewProgress(total,
                         before == null ? 0 : before.answered(),
                         before == null ? BigDecimal.ZERO : before.scoreSum()));
                 continue;
             }
 
-            progress.put(q.getInterviewId(), new Progress(total,
+            progress.put(q.getInterviewId(), new InterviewProgress(total,
                     (before == null ? 0 : before.answered()) + 1,
                     (before == null ? BigDecimal.ZERO : before.scoreSum())
                             .add(q.getScore() == null ? BigDecimal.ZERO : q.getScore())));
@@ -926,160 +926,6 @@ public class InterviewServiceImpl extends ServiceImpl<InterviewMapper, Interview
         return progress;
     }
 
-    private InterviewVO toVO(Interview interview, Map<Long, Progress> progress) {
-        Progress p = progress.get(interview.getId());
-        return toVO(interview,
-                p == null ? 0 : p.total(),
-                p == null ? 0 : p.answered(),
-                p == null ? null : p.average());
-    }
-
-    private InterviewVO toVO(Interview interview, int questionCount, int answered, Double averageScore) {
-        InterviewVO vo = new InterviewVO();
-        vo.setId(String.valueOf(interview.getId()));
-        vo.setTitle(interview.getTitle());
-        vo.setInterviewType(interview.getInterviewType());
-        vo.setDifficulty(interview.getDifficulty());
-        vo.setStatus(interview.getStatus());
-        // ⚠️ 填实际题数（题目行数），不是 interview.question_count ——
-        //    后者在「创建了但还没出题」时是个计划值，拿它当「有几道题」会骗到前端。
-        vo.setQuestionCount(questionCount);
-        vo.setAnsweredCount(answered);
-        vo.setAverageScore(averageScore);
-        vo.setResumeId(interview.getResumeId() == null ? null : String.valueOf(interview.getResumeId()));
-        vo.setJobId(interview.getJobId() == null ? null : String.valueOf(interview.getJobId()));
-        vo.setStartedAt(interview.getStartedAt());
-        vo.setFinishedAt(interview.getFinishedAt());
-        vo.setCreatedAt(interview.getCreatedAt());
-        return vo;
-    }
-
-    /**
-     * 详情 VO。
-     * <p>
-     * 题目数为 0 时也要把 {@code questionCount} 显示成 0（而不是创建时填的计划值）——
-     * 前端的判断是「questionCount &gt; 0 才能开始作答」，给计划值会让按钮亮着但点了报错。
-     */
-    private InterviewDetailVO toDetailVO(Interview interview, List<InterviewQuestion> questions) {
-        // ★ 参考答案要点只在面试【结束后】给出去 —— 进行中给了等于把答案提前泄露，
-        //   那这场面试就没有意义了。结束后再给是对的：复盘时能看到标准答案长什么样。
-        boolean revealExpectedPoints = FINISHED.equals(interview.getStatus());
-
-        List<InterviewQuestionVO> items = questions.stream()
-                .map(q -> toQuestionVO(q, revealExpectedPoints))
-                .toList();
-
-        InterviewDetailVO vo = new InterviewDetailVO();
-        vo.setId(String.valueOf(interview.getId()));
-        vo.setTitle(interview.getTitle());
-        vo.setInterviewType(interview.getInterviewType());
-        vo.setDifficulty(interview.getDifficulty());
-        vo.setStatus(interview.getStatus());
-        vo.setQuestionCount(items.size());
-        vo.setAnsweredCount((int) questions.stream()
-                .filter(q -> q.getAnsweredAt() != null).count());
-        vo.setResumeId(interview.getResumeId() == null ? null : String.valueOf(interview.getResumeId()));
-        vo.setJobId(interview.getJobId() == null ? null : String.valueOf(interview.getJobId()));
-        vo.setStartedAt(interview.getStartedAt());
-        vo.setFinishedAt(interview.getFinishedAt());
-        vo.setCreatedAt(interview.getCreatedAt());
-        vo.setQuestions(items);
-        return vo;
-    }
-
-    private InterviewQuestionVO toQuestionVO(InterviewQuestion question, boolean revealExpectedPoints) {
-        InterviewQuestionVO vo = new InterviewQuestionVO();
-        vo.setId(String.valueOf(question.getId()));
-        vo.setQuestionNo(question.getQuestionNo());
-        vo.setQuestionType(question.getQuestionType());
-        vo.setQuestion(question.getQuestion());
-        vo.setDifficulty(question.getDifficulty());
-        vo.setAnswered(question.getAnsweredAt() != null);
-        vo.setUserAnswer(question.getUserAnswer());
-        vo.setScore(question.getScore() == null ? null : question.getScore().doubleValue());
-        vo.setAiAnalysis(toAnalysisVO(question.getAiAnalysis()));
-        vo.setAnsweredAt(question.getAnsweredAt());
-        vo.setExpectedPoints(revealExpectedPoints
-                ? parseStringList(question.getExpectedPoints())
-                : null);
-        return vo;
-    }
-
-    private InterviewAnswerResultVO.NextQuestionVO toNextQuestionVO(InterviewQuestion question) {
-        InterviewAnswerResultVO.NextQuestionVO vo = new InterviewAnswerResultVO.NextQuestionVO();
-        vo.setId(String.valueOf(question.getId()));
-        vo.setQuestionNo(question.getQuestionNo());
-        vo.setQuestion(question.getQuestion());
-        vo.setQuestionType(question.getQuestionType());
-        vo.setDifficulty(question.getDifficulty());
-        return vo;
-    }
-
-    /** AI 返回的分析 → VO */
-    private InterviewAnalysisVO toAnalysisVO(InterviewAnalyzeResponse data) {
-        InterviewAnalysisVO vo = new InterviewAnalysisVO();
-        vo.setScore(data.score());
-
-        if (data.technical() != null) {
-            InterviewAnalysisVO.Technical t = new InterviewAnalysisVO.Technical();
-            t.setScore(data.technical().score());
-            t.setStrengths(nullToEmpty(data.technical().strengths()));
-            t.setWeaknesses(nullToEmpty(data.technical().weaknesses()));
-            vo.setTechnical(t);
-        }
-        if (data.communication() != null) {
-            InterviewAnalysisVO.Communication c = new InterviewAnalysisVO.Communication();
-            c.setClarity(data.communication().clarity());
-            c.setIssues(nullToEmpty(data.communication().issues()));
-            vo.setCommunication(c);
-        }
-
-        vo.setMissingPoints(nullToEmpty(data.missingPoints()));
-        vo.setComment(data.comment());
-        vo.setFollowUp(data.followUp());
-        return vo;
-    }
-
-    /** 库里存的分析 JSON → VO。内容损坏时返回 null，不让整个详情 500 */
-    private InterviewAnalysisVO toAnalysisVO(String analysisJson) {
-        if (!StringUtils.hasText(analysisJson)) {
-            return null;
-        }
-        try {
-            return objectMapper.readValue(analysisJson, InterviewAnalysisVO.class);
-        } catch (Exception e) {
-            log.warn("面试题的分析数据不是合法 JSON，按无分析处理：{}", e.getMessage());
-            return null;
-        }
-    }
-
-    private InterviewReportVO toReportVO(InterviewReport report) {
-        InterviewReportVO vo = new InterviewReportVO();
-        vo.setId(String.valueOf(report.getId()));
-        vo.setInterviewId(String.valueOf(report.getInterviewId()));
-        vo.setOverallScore(toDouble(report.getOverallScore()));
-        vo.setTechnicalScore(toDouble(report.getTechnicalScore()));
-        vo.setCommunicationScore(toDouble(report.getCommunicationScore()));
-        vo.setProblemSolvingScore(toDouble(report.getProblemSolvingScore()));
-        vo.setEngineeringScore(toDouble(report.getEngineeringScore()));
-        vo.setJobFitScore(toDouble(report.getJobFitScore()));
-        vo.setStrengths(parseStringList(report.getStrengthsJson()));
-        vo.setWeaknesses(parseStringList(report.getWeaknessesJson()));
-        vo.setSuggestions(parseStringList(report.getSuggestionsJson()));
-        vo.setReportText(report.getReportText());
-        vo.setCreatedAt(report.getCreatedAt());
-        return vo;
-    }
-
-    private String defaultTitle(String jobTitle, String resumeName) {
-        if (StringUtils.hasText(jobTitle)) {
-            return jobTitle + " · 模拟面试";
-        }
-        if (StringUtils.hasText(resumeName)) {
-            return resumeName + " · 模拟面试";
-        }
-        return "模拟面试";
-    }
 
     /**
      * 白名单取值，不在名单里就退到默认值。
@@ -1131,21 +977,6 @@ public class InterviewServiceImpl extends ServiceImpl<InterviewMapper, Interview
         }
     }
 
-    /** JSON 数组字符串 → List。解析不了返回空列表（不抛异常，让页面还能打开） */
-    private List<String> parseStringList(String json) {
-        if (!StringUtils.hasText(json)) {
-            return List.of();
-        }
-        try {
-            List<String> list = objectMapper.readValue(json, new TypeReference<>() {
-            });
-            return list == null ? List.of() : list;
-        } catch (Exception e) {
-            log.warn("JSON 数组解析失败，按空处理：{}", e.getMessage());
-            return List.of();
-        }
-    }
-
     private JsonNode parseJsonNode(String json) {
         if (!StringUtils.hasText(json)) {
             return null;
@@ -1182,24 +1013,4 @@ public class InterviewServiceImpl extends ServiceImpl<InterviewMapper, Interview
         return value == null ? null : BigDecimal.valueOf(value);
     }
 
-    private Double toDouble(BigDecimal value) {
-        return value == null ? null : value.doubleValue();
-    }
-
-    private static <T> List<T> nullToEmpty(List<T> list) {
-        return list == null ? List.of() : list;
-    }
-
-    /** 一场面试的作答进度（列表用，一次查出来在内存里聚合，避免 N+1） */
-    private record Progress(int total, int answered, BigDecimal scoreSum) {
-
-        /** 平均分，保留两位；一道都没答时返回 null（不是 0 —— 0 分和没答是两回事） */
-        Double average() {
-            if (answered == 0) {
-                return null;
-            }
-            return scoreSum.divide(BigDecimal.valueOf(answered), 2, RoundingMode.HALF_UP)
-                    .doubleValue();
-        }
-    }
 }
