@@ -1,7 +1,5 @@
 package com.zest.mindforgeai.service.impl;
 
-import com.zest.mindforgeai.client.ai.salary.dto.SalaryEstimateRequest;
-import com.zest.mindforgeai.client.ai.salary.dto.SalaryEstimateResponse;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.toolkit.support.SFunction;
 
@@ -15,8 +13,6 @@ import com.zest.mindforgeai.common.constant.RecycleResourceType;
 import com.zest.mindforgeai.common.query.SortSupport;
 import com.zest.mindforgeai.common.constant.ErrorCode;
 import com.zest.mindforgeai.common.exception.BizException;
-import com.zest.mindforgeai.mapper.InterviewMapper;
-import com.zest.mindforgeai.mapper.InterviewReportMapper;
 import com.zest.mindforgeai.mapper.JobMapper;
 import com.zest.mindforgeai.mapper.JobEventMapper;
 import com.zest.mindforgeai.mapper.JobSkillMapper;
@@ -26,8 +22,6 @@ import com.zest.mindforgeai.pojo.dto.JobCreateDTO;
 import com.zest.mindforgeai.pojo.dto.JobCrmUpdateDTO;
 import com.zest.mindforgeai.pojo.dto.JobStageUpdateDTO;
 import com.zest.mindforgeai.pojo.dto.JobUpdateDTO;
-import com.zest.mindforgeai.pojo.entity.Interview;
-import com.zest.mindforgeai.pojo.entity.InterviewReport;
 import com.zest.mindforgeai.pojo.entity.Job;
 import com.zest.mindforgeai.pojo.entity.JobEvent;
 import com.zest.mindforgeai.pojo.entity.JobSkill;
@@ -42,6 +36,7 @@ import com.zest.mindforgeai.pojo.vo.PageResultVO;
 import com.zest.mindforgeai.service.AuditService;
 import com.zest.mindforgeai.service.JobService;
 import com.zest.mindforgeai.service.RecycleBinService;
+import com.zest.mindforgeai.service.support.job.JobKanbanQuery;
 import com.zest.mindforgeai.service.support.job.JobParseCoordinator;
 import com.zest.mindforgeai.security.util.SecurityUtils;
 import lombok.extern.slf4j.Slf4j;
@@ -50,14 +45,9 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
 import java.time.LocalDateTime;
-import java.util.ArrayList;
-import java.util.Collections;
-import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
-import java.util.stream.Collectors;
 
 /**
  * 职位 JD 服务实现
@@ -74,29 +64,6 @@ public class JobServiceImpl extends ServiceImpl<JobMapper, Job> implements JobSe
 
     private static final String PENDING = "PENDING";
 
-    /** 看板 8 个流转阶段标准定义与显示名称 */
-    public static final List<String> KANBAN_STAGES = List.of(
-            "WISHLIST",
-            "APPLIED",
-            "SCREENING",
-            "INTERVIEW_1",
-            "INTERVIEW_2",
-            "HR",
-            "OFFER",
-            "REJECTED"
-    );
-
-    public static final Map<String, String> STAGE_TITLES = Map.of(
-            "WISHLIST", "心愿 / 待投递",
-            "APPLIED", "已投递",
-            "SCREENING", "初筛 / 笔试",
-            "INTERVIEW_1", "技术一面",
-            "INTERVIEW_2", "技术二面 / 终面",
-            "HR", "HR 面 / 谈薪",
-            "OFFER", "已获 Offer",
-            "REJECTED", "未通过 / 已归档"
-    );
-
     /** 允许前端排序的字段（白名单）—— MyBatis-Plus 的排序是拼 SQL 的，
      *  不在白名单里的字段一律 40001，绝不把它拼进 SQL。 */
     private static final Map<String, SFunction<Job, ?>> SORTABLE = Map.of(
@@ -108,33 +75,30 @@ public class JobServiceImpl extends ServiceImpl<JobMapper, Job> implements JobSe
     private final AuditService auditService;
     private final ObjectMapper objectMapper;
     private final JobParseCoordinator jobParseCoordinator;
+    private final JobKanbanQuery jobKanbanQuery;
     private final JobEventMapper jobEventMapper;
     private final JobSkillMapper jobSkillMapper;
     private final ResumeJobAnalysisMapper resumeJobAnalysisMapper;
     private final ResumeMapper resumeMapper;
-    private final InterviewMapper interviewMapper;
-    private final InterviewReportMapper interviewReportMapper;
     private final RecycleBinService recycleBinService;
 
     public JobServiceImpl(AuditService auditService,
                           ObjectMapper objectMapper,
                           JobParseCoordinator jobParseCoordinator,
+                          JobKanbanQuery jobKanbanQuery,
                           JobEventMapper jobEventMapper,
                           JobSkillMapper jobSkillMapper,
                           ResumeJobAnalysisMapper resumeJobAnalysisMapper,
                           ResumeMapper resumeMapper,
-                          InterviewMapper interviewMapper,
-                          InterviewReportMapper interviewReportMapper,
                           RecycleBinService recycleBinService) {
         this.auditService = auditService;
         this.objectMapper = objectMapper;
         this.jobParseCoordinator = jobParseCoordinator;
+        this.jobKanbanQuery = jobKanbanQuery;
         this.jobEventMapper = jobEventMapper;
         this.jobSkillMapper = jobSkillMapper;
         this.resumeJobAnalysisMapper = resumeJobAnalysisMapper;
         this.resumeMapper = resumeMapper;
-        this.interviewMapper = interviewMapper;
-        this.interviewReportMapper = interviewReportMapper;
         this.recycleBinService = recycleBinService;
     }
 
@@ -313,164 +277,12 @@ public class JobServiceImpl extends ServiceImpl<JobMapper, Job> implements JobSe
 
     @Override
     public List<JobKanbanColumnVO> getKanbanBoard(String keyword) {
-        Long userId = SecurityUtils.getUserId();
-        String safeKeyword = SortSupport.escapeLike(keyword);
-
-        LambdaQueryWrapper<Job> wrapper = new LambdaQueryWrapper<Job>()
-                .eq(Job::getUserId, userId)
-                .and(StringUtils.hasText(safeKeyword), w -> w
-                        .like(Job::getTitle, safeKeyword).or()
-                        .like(Job::getCompanyName, safeKeyword))
-                .orderByAsc(Job::getNextActionAt)
-                .orderByDesc(Job::getUpdatedAt)
-                .orderByDesc(Job::getId);
-
-        List<Job> allJobs = list(wrapper);
-        if (allJobs.isEmpty()) {
-            return KANBAN_STAGES.stream()
-                    .map(st -> new JobKanbanColumnVO(st, STAGE_TITLES.getOrDefault(st, st), 0, List.of()))
-                    .toList();
-        }
-
-        List<Long> jobIds = allJobs.stream().map(Job::getId).toList();
-        Set<Long> resumeIds = allJobs.stream()
-                .map(Job::getLinkedResumeId)
-                .filter(java.util.Objects::nonNull)
-                .collect(Collectors.toSet());
-
-        Map<Long, String> resumeNameMap = loadResumeNameMap(resumeIds);
-        Map<Long, Double> matchScoreMap = loadMatchScoreMap(userId, jobIds);
-
-        Map<Long, Integer> interviewCountMap = new HashMap<>();
-        Map<Long, Double> bestScoreMap = new HashMap<>();
-        loadInterviewStatMaps(userId, jobIds, interviewCountMap, bestScoreMap);
-
-        return bucketIntoKanbanColumns(allJobs, resumeNameMap, matchScoreMap, interviewCountMap, bestScoreMap);
-    }
-
-    private Map<Long, String> loadResumeNameMap(Set<Long> resumeIds) {
-        Map<Long, String> map = new HashMap<>();
-        if (!resumeIds.isEmpty()) {
-            List<Resume> resumes = resumeMapper.selectList(new LambdaQueryWrapper<Resume>()
-                    .select(Resume::getId, Resume::getName)
-                    .in(Resume::getId, resumeIds));
-            for (Resume r : resumes) {
-                map.put(r.getId(), r.getName());
-            }
-        }
-        return map;
-    }
-
-    private Map<Long, Double> loadMatchScoreMap(Long userId, List<Long> jobIds) {
-        Map<Long, Double> map = new HashMap<>();
-        List<ResumeJobAnalysis> analyses = resumeJobAnalysisMapper.selectList(new LambdaQueryWrapper<ResumeJobAnalysis>()
-                .select(ResumeJobAnalysis::getJobId, ResumeJobAnalysis::getOverallScore)
-                .eq(ResumeJobAnalysis::getUserId, userId)
-                .in(ResumeJobAnalysis::getJobId, jobIds)
-                .isNotNull(ResumeJobAnalysis::getOverallScore)
-                .orderByDesc(ResumeJobAnalysis::getOverallScore));
-        for (ResumeJobAnalysis a : analyses) {
-            map.putIfAbsent(a.getJobId(), a.getOverallScore() == null ? null : a.getOverallScore().doubleValue());
-        }
-        return map;
-    }
-
-    private void loadInterviewStatMaps(Long userId, List<Long> jobIds,
-                                      Map<Long, Integer> countMap, Map<Long, Double> bestScoreMap) {
-        List<Interview> interviews = interviewMapper.selectList(new LambdaQueryWrapper<Interview>()
-                .select(Interview::getId, Interview::getJobId)
-                .eq(Interview::getUserId, userId)
-                .in(Interview::getJobId, jobIds));
-        if (interviews.isEmpty()) {
-            return;
-        }
-
-        Map<Long, Long> interviewToJobMap = new HashMap<>();
-        List<Long> interviewIds = new ArrayList<>();
-        for (Interview iv : interviews) {
-            if (iv.getJobId() == null) continue;
-            countMap.merge(iv.getJobId(), 1, Integer::sum);
-            interviewToJobMap.put(iv.getId(), iv.getJobId());
-            interviewIds.add(iv.getId());
-        }
-
-        if (!interviewIds.isEmpty()) {
-            List<InterviewReport> reports = interviewReportMapper.selectList(new LambdaQueryWrapper<InterviewReport>()
-                    .select(InterviewReport::getInterviewId, InterviewReport::getOverallScore)
-                    .in(InterviewReport::getInterviewId, interviewIds));
-            for (InterviewReport rep : reports) {
-                if (rep.getOverallScore() == null) continue;
-                Long jId = interviewToJobMap.get(rep.getInterviewId());
-                if (jId != null) {
-                    bestScoreMap.merge(jId, rep.getOverallScore().doubleValue(), Math::max);
-                }
-            }
-        }
-    }
-
-    private List<JobKanbanColumnVO> bucketIntoKanbanColumns(List<Job> allJobs,
-                                                           Map<Long, String> resumeNameMap,
-                                                           Map<Long, Double> matchScoreMap,
-                                                           Map<Long, Integer> countMap,
-                                                           Map<Long, Double> bestScoreMap) {
-        Map<String, List<JobKanbanCardVO>> columnCards = new HashMap<>();
-        for (String st : KANBAN_STAGES) {
-            columnCards.put(st, new ArrayList<>());
-        }
-
-        for (Job job : allJobs) {
-            String stage = job.getApplicationStage();
-            if (!KANBAN_STAGES.contains(stage)) {
-                stage = "WISHLIST";
-            }
-            JobKanbanCardVO card = toCardVO(job, resumeNameMap, matchScoreMap, countMap, bestScoreMap);
-            columnCards.get(stage).add(card);
-        }
-
-        return KANBAN_STAGES.stream()
-                .map(st -> {
-                    List<JobKanbanCardVO> list = columnCards.get(st);
-                    return new JobKanbanColumnVO(st, STAGE_TITLES.getOrDefault(st, st), list.size(), list);
-                })
-                .toList();
+        return jobKanbanQuery.board(SecurityUtils.getUserId(), keyword);
     }
 
     @Override
     public JobKanbanStatsVO getKanbanStats() {
-        Long userId = SecurityUtils.getUserId();
-        List<Job> allJobs = list(new LambdaQueryWrapper<Job>()
-                .select(Job::getId, Job::getApplicationStage, Job::getNextActionAt)
-                .eq(Job::getUserId, userId));
-
-        JobKanbanStatsVO stats = new JobKanbanStatsVO();
-        stats.setTotalTracked((long) allJobs.size());
-
-        long appliedCount = allJobs.stream()
-                .filter(j -> !"WISHLIST".equalsIgnoreCase(j.getApplicationStage()))
-                .count();
-        stats.setAppliedCount(appliedCount);
-
-        long interviewingCount = allJobs.stream()
-                .filter(j -> {
-                    String st = j.getApplicationStage();
-                    return "INTERVIEW_1".equalsIgnoreCase(st) || "INTERVIEW_2".equalsIgnoreCase(st) || "HR".equalsIgnoreCase(st);
-                })
-                .count();
-        stats.setInterviewingCount(interviewingCount);
-
-        long offerCount = allJobs.stream()
-                .filter(j -> "OFFER".equalsIgnoreCase(j.getApplicationStage()))
-                .count();
-        stats.setOfferCount(offerCount);
-
-        LocalDateTime now = LocalDateTime.now();
-        LocalDateTime in7Days = now.plusDays(7);
-        long upcoming = allJobs.stream()
-                .filter(j -> j.getNextActionAt() != null && !j.getNextActionAt().isBefore(now) && !j.getNextActionAt().isAfter(in7Days))
-                .count();
-        stats.setUpcomingScheduleCount(upcoming);
-
-        return stats;
+        return jobKanbanQuery.stats(SecurityUtils.getUserId());
     }
 
     @Override
@@ -485,7 +297,7 @@ public class JobServiceImpl extends ServiceImpl<JobMapper, Job> implements JobSe
                 AuditConstants.RESOURCE_JOB, String.valueOf(id),
                 Map.of("stage", stage));
 
-        return getCardVO(job);
+        return jobKanbanQuery.card(job);
     }
 
     @Override
@@ -500,7 +312,7 @@ public class JobServiceImpl extends ServiceImpl<JobMapper, Job> implements JobSe
                 AuditConstants.RESOURCE_JOB, String.valueOf(id),
                 Map.of("stage", job.getApplicationStage() == null ? "" : job.getApplicationStage()));
 
-        return getCardVO(job);
+        return jobKanbanQuery.card(job);
     }
 
     private LambdaUpdateWrapper<Job> buildCrmUpdateWrapper(Long id, Job job, JobCrmUpdateDTO dto) {
@@ -551,76 +363,4 @@ public class JobServiceImpl extends ServiceImpl<JobMapper, Job> implements JobSe
         }
     }
 
-    private JobKanbanCardVO getCardVO(Job job) {
-        Map<Long, String> resumeMap = new HashMap<>();
-        if (job.getLinkedResumeId() != null) {
-            Resume r = resumeMapper.selectById(job.getLinkedResumeId());
-            if (r != null) {
-                resumeMap.put(r.getId(), r.getName());
-            }
-        }
-
-        Map<Long, Double> matchScoreMap = new HashMap<>();
-        ResumeJobAnalysis a = resumeJobAnalysisMapper.selectOne(new LambdaQueryWrapper<ResumeJobAnalysis>()
-                .select(ResumeJobAnalysis::getOverallScore)
-                .eq(ResumeJobAnalysis::getUserId, job.getUserId())
-                .eq(ResumeJobAnalysis::getJobId, job.getId())
-                .isNotNull(ResumeJobAnalysis::getOverallScore)
-                .orderByDesc(ResumeJobAnalysis::getOverallScore)
-                .last("LIMIT 1"));
-        if (a != null && a.getOverallScore() != null) {
-            matchScoreMap.put(job.getId(), a.getOverallScore().doubleValue());
-        }
-
-        Map<Long, Integer> countMap = new HashMap<>();
-        Map<Long, Double> bestScoreMap = new HashMap<>();
-        List<Interview> ivs = interviewMapper.selectList(new LambdaQueryWrapper<Interview>()
-                .select(Interview::getId, Interview::getJobId)
-                .eq(Interview::getUserId, job.getUserId())
-                .eq(Interview::getJobId, job.getId()));
-        if (!ivs.isEmpty()) {
-            countMap.put(job.getId(), ivs.size());
-            List<Long> ivIds = ivs.stream().map(Interview::getId).toList();
-            List<InterviewReport> reps = interviewReportMapper.selectList(new LambdaQueryWrapper<InterviewReport>()
-                    .select(InterviewReport::getOverallScore)
-                    .in(InterviewReport::getInterviewId, ivIds));
-            for (InterviewReport rep : reps) {
-                if (rep.getOverallScore() != null) {
-                    bestScoreMap.merge(job.getId(), rep.getOverallScore().doubleValue(), Math::max);
-                }
-            }
-        }
-
-        return toCardVO(job, resumeMap, matchScoreMap, countMap, bestScoreMap);
-    }
-
-    private JobKanbanCardVO toCardVO(Job job,
-                                     Map<Long, String> resumeNameMap,
-                                     Map<Long, Double> matchScoreMap,
-                                     Map<Long, Integer> interviewCountMap,
-                                     Map<Long, Double> bestScoreMap) {
-        JobKanbanCardVO card = new JobKanbanCardVO();
-        card.setId(String.valueOf(job.getId()));
-        card.setTitle(job.getTitle());
-        card.setCompanyName(job.getCompanyName());
-        card.setLocation(job.getLocation());
-        card.setExperienceRequired(job.getExperienceRequired());
-        card.setEducationRequired(job.getEducationRequired());
-        card.setParseStatus(job.getParseStatus());
-        String stage = job.getApplicationStage();
-        card.setApplicationStage(KANBAN_STAGES.contains(stage) ? stage : "WISHLIST");
-        if (job.getLinkedResumeId() != null) {
-            card.setLinkedResumeId(String.valueOf(job.getLinkedResumeId()));
-            card.setLinkedResumeName(resumeNameMap.get(job.getLinkedResumeId()));
-        }
-        card.setSalaryOffer(job.getSalaryOffer());
-        card.setNextActionAt(job.getNextActionAt());
-        card.setCrmNotes(job.getCrmNotes());
-        card.setMatchScore(matchScoreMap.get(job.getId()));
-        card.setInterviewCount(interviewCountMap.getOrDefault(job.getId(), 0));
-        card.setBestInterviewScore(bestScoreMap.get(job.getId()));
-        card.setCreatedAt(job.getCreatedAt());
-        card.setUpdatedAt(job.getUpdatedAt());
-        return card;
-    }
 }
