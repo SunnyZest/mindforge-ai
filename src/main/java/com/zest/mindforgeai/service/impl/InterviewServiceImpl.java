@@ -7,7 +7,6 @@ import com.baomidou.mybatisplus.core.toolkit.support.SFunction;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.zest.mindforgeai.common.constant.AuditConstants;
 import com.zest.mindforgeai.common.query.SortSupport;
 import com.zest.mindforgeai.common.constant.ErrorCode;
@@ -37,7 +36,9 @@ import com.zest.mindforgeai.service.JobService;
 import com.zest.mindforgeai.service.RecycleBinService;
 import com.zest.mindforgeai.service.ResumeService;
 import com.zest.mindforgeai.service.support.interview.InterviewAnswerAnalyzer;
+import com.zest.mindforgeai.service.support.interview.InterviewAnswerStore;
 import com.zest.mindforgeai.service.support.interview.InterviewConcurrencyGuard;
+import com.zest.mindforgeai.service.support.interview.InterviewMistakeSupport;
 import com.zest.mindforgeai.service.support.interview.InterviewProgress;
 import com.zest.mindforgeai.service.support.interview.InterviewQuestionGenerator;
 import com.zest.mindforgeai.service.support.interview.InterviewReportCoordinator;
@@ -46,19 +47,15 @@ import com.zest.mindforgeai.security.util.SecurityUtils;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.StringUtils;
 
 import java.math.BigDecimal;
-import java.math.RoundingMode;
 import java.time.LocalDateTime;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.function.Function;
-import java.util.stream.Collectors;
 
 /**
  * AI 面试服务实现
@@ -80,12 +77,8 @@ public class InterviewServiceImpl extends ServiceImpl<InterviewMapper, Interview
     private static final String FINISHED = "FINISHED";
 
     private static final Set<String> INTERVIEW_TYPES = Set.of("TECHNICAL", "BEHAVIORAL", "MIXED");
-    private static final Set<String> QUESTION_TYPES = Set.of("TECHNICAL", "BEHAVIORAL", "SITUATIONAL");
     private static final Set<String> DIFFICULTIES = Set.of("EASY", "MEDIUM", "HARD");
     private static final Set<String> STATUSES = Set.of(CREATED, IN_PROGRESS, FINISHED);
-
-    /** 错题本掌握分数线：低于 75 分视为待攻克薄弱项，>= 75 分视为已掌握 */
-    private static final BigDecimal MASTERY_THRESHOLD = BigDecimal.valueOf(75.0);
 
     private static final int DEFAULT_QUESTION_COUNT = 5;
     /** 上限对齐 Python 侧 InterviewGenerateRequest.questionCount 的 le=20 */
@@ -108,12 +101,12 @@ public class InterviewServiceImpl extends ServiceImpl<InterviewMapper, Interview
     private final InterviewAnswerAnalyzer answerAnalyzer;
     private final InterviewReportCoordinator reportCoordinator;
     private final InterviewVoAssembler assembler;
+    private final InterviewAnswerStore answerStore;
+    private final InterviewMistakeSupport mistakeSupport;
     private final InterviewReportMapper reportMapper;
     private final AuditService auditService;
-    private final ObjectMapper objectMapper;
     private final ResumeService resumeService;
     private final JobService jobService;
-    private final TransactionTemplate transactionTemplate;
     private final RecycleBinService recycleBinService;
 
     public InterviewServiceImpl(InterviewQuestionMapper questionMapper,
@@ -122,12 +115,12 @@ public class InterviewServiceImpl extends ServiceImpl<InterviewMapper, Interview
                                 InterviewAnswerAnalyzer answerAnalyzer,
                                 InterviewReportCoordinator reportCoordinator,
                                 InterviewVoAssembler assembler,
+                                InterviewAnswerStore answerStore,
+                                InterviewMistakeSupport mistakeSupport,
                                 InterviewReportMapper reportMapper,
                                 AuditService auditService,
-                                ObjectMapper objectMapper,
                                 ResumeService resumeService,
                                 JobService jobService,
-                                TransactionTemplate transactionTemplate,
                                 RecycleBinService recycleBinService) {
         this.questionMapper = questionMapper;
         this.concurrencyGuard = concurrencyGuard;
@@ -135,12 +128,12 @@ public class InterviewServiceImpl extends ServiceImpl<InterviewMapper, Interview
         this.answerAnalyzer = answerAnalyzer;
         this.reportCoordinator = reportCoordinator;
         this.assembler = assembler;
+        this.answerStore = answerStore;
+        this.mistakeSupport = mistakeSupport;
         this.reportMapper = reportMapper;
         this.auditService = auditService;
-        this.objectMapper = objectMapper;
         this.resumeService = resumeService;
         this.jobService = jobService;
-        this.transactionTemplate = transactionTemplate;
         this.recycleBinService = recycleBinService;
     }
 
@@ -297,7 +290,7 @@ public class InterviewServiceImpl extends ServiceImpl<InterviewMapper, Interview
         String answer = dto.getAnswer() == null ? "" : dto.getAnswer();
 
         InterviewAnalyzeResponse data = answerAnalyzer.analyze(interview, question, answer);
-        saveAnswer(question.getId(), answer, data);
+        answerStore.save(question.getId(), answer, data);
 
         return buildAnswerResultVO(id, interview.getUserId(), question, answer, data);
     }
@@ -404,55 +397,7 @@ public class InterviewServiceImpl extends ServiceImpl<InterviewMapper, Interview
 
     @Override
     public InterviewMistakeStatsVO getMistakeStats() {
-        List<Interview> finished = list(new LambdaQueryWrapper<Interview>()
-                .select(Interview::getId)
-                .eq(Interview::getUserId, SecurityUtils.getUserId())
-                .eq(Interview::getStatus, FINISHED));
-
-        InterviewMistakeStatsVO vo = new InterviewMistakeStatsVO();
-        if (finished.isEmpty()) {
-            vo.setTotalAnswered(0L);
-            vo.setWeakCount(0L);
-            vo.setMasteredCount(0L);
-            vo.setAverageScore(null);
-            return vo;
-        }
-
-        List<Long> interviewIds = finished.stream().map(Interview::getId).toList();
-        List<InterviewQuestion> answered = questionMapper.selectList(
-                new LambdaQueryWrapper<InterviewQuestion>()
-                        .select(InterviewQuestion::getId, InterviewQuestion::getScore)
-                        .in(InterviewQuestion::getInterviewId, interviewIds)
-                        .isNotNull(InterviewQuestion::getAnsweredAt));
-
-        aggregateMistakeScores(answered, vo);
-        return vo;
-    }
-
-    private void aggregateMistakeScores(List<InterviewQuestion> answered, InterviewMistakeStatsVO vo) {
-        long total = answered.size();
-        long weak = 0L;
-        long mastered = 0L;
-        BigDecimal sum = BigDecimal.ZERO;
-
-        for (InterviewQuestion question : answered) {
-            if (question == null) {
-                continue;
-            }
-            BigDecimal score = question.getScore() == null ? BigDecimal.ZERO : question.getScore();
-            sum = sum.add(score);
-            if (score.compareTo(MASTERY_THRESHOLD) < 0) {
-                weak++;
-            } else {
-                mastered++;
-            }
-        }
-
-        vo.setTotalAnswered(total);
-        vo.setWeakCount(weak);
-        vo.setMasteredCount(mastered);
-        vo.setAverageScore(total == 0 ? null
-                : sum.divide(BigDecimal.valueOf(total), 1, RoundingMode.HALF_UP).doubleValue());
+        return mistakeSupport.getMistakeStats();
     }
 
     @Override
@@ -461,104 +406,12 @@ public class InterviewServiceImpl extends ServiceImpl<InterviewMapper, Interview
                                                          String questionType,
                                                          String difficulty,
                                                          String keyword) {
-        long safePage = Math.max(1, page);
-        long safeSize = Math.min(Math.max(1, pageSize), MAX_PAGE_SIZE);
-
-        List<Interview> finished = list(new LambdaQueryWrapper<Interview>()
-                .select(Interview::getId, Interview::getTitle, Interview::getInterviewType)
-                .eq(Interview::getUserId, SecurityUtils.getUserId())
-                .eq(Interview::getStatus, FINISHED));
-
-        if (finished.isEmpty()) {
-            return PageResultVO.of(new Page<>(safePage, safeSize, 0), List.of());
-        }
-
-        Map<Long, Interview> interviewMap = finished.stream()
-                .collect(Collectors.toMap(Interview::getId, Function.identity(), (a, b) -> a));
-
-        String mode = StringUtils.hasText(masteryStatus) ? masteryStatus.trim().toUpperCase() : "WEAK";
-        String safeKeyword = SortSupport.escapeLike(keyword);
-        String qType = StringUtils.hasText(questionType) ? questionType.trim().toUpperCase() : null;
-        if (qType != null && !QUESTION_TYPES.contains(qType)) {
-            throw new BizException(ErrorCode.PARAM_INVALID, "不支持的题型：" + questionType);
-        }
-        String diff = StringUtils.hasText(difficulty) ? difficulty.trim().toUpperCase() : null;
-        if (diff != null && !DIFFICULTIES.contains(diff)) {
-            throw new BizException(ErrorCode.PARAM_INVALID, "不支持的难度：" + difficulty);
-        }
-
-        LambdaQueryWrapper<InterviewQuestion> wrapper = new LambdaQueryWrapper<InterviewQuestion>()
-                .in(InterviewQuestion::getInterviewId, interviewMap.keySet())
-                .isNotNull(InterviewQuestion::getAnsweredAt)
-                .lt("WEAK".equals(mode), InterviewQuestion::getScore, MASTERY_THRESHOLD)
-                .ge("MASTERED".equals(mode), InterviewQuestion::getScore, MASTERY_THRESHOLD)
-                .eq(qType != null, InterviewQuestion::getQuestionType, qType)
-                .eq(diff != null, InterviewQuestion::getDifficulty, diff)
-                .like(StringUtils.hasText(safeKeyword), InterviewQuestion::getQuestion, safeKeyword)
-                .orderByAsc(InterviewQuestion::getScore)
-                .orderByDesc(InterviewQuestion::getAnsweredAt)
-                .orderByDesc(InterviewQuestion::getId);
-
-        Page<InterviewQuestion> result = questionMapper.selectPage(new Page<>(safePage, safeSize), wrapper);
-        List<InterviewMistakeVO> records = result.getRecords().stream()
-                .map(q -> toMistakeVO(q, interviewMap.get(q.getInterviewId())))
-                .toList();
-
-        return PageResultVO.of(result, records);
+        return mistakeSupport.pageMistakes(page, pageSize, masteryStatus, questionType, difficulty, keyword);
     }
 
     @Override
     public InterviewMistakeVO practiceQuestion(Long questionId, InterviewPracticeDTO dto) {
-        InterviewQuestion question = questionMapper.selectById(questionId);
-        if (question == null) {
-            throw new BizException(ErrorCode.INTERVIEW_QUESTION_NOT_FOUND);
-        }
-
-        Interview interview = requireOwned(question.getInterviewId());
-        if (!FINISHED.equals(interview.getStatus())) {
-            throw new BizException(ErrorCode.STATUS_CONFLICT, "该场面试尚未结束，请先在面试流程中完成作答");
-        }
-
-        String answer = dto == null || dto.getAnswer() == null ? "" : dto.getAnswer().trim();
-        if (!StringUtils.hasText(answer)) {
-            throw new BizException(ErrorCode.PARAM_INVALID, "重练回答内容不能为空");
-        }
-
-        InterviewAnalyzeResponse data = answerAnalyzer.analyze(interview, question, answer);
-        saveAnswer(question.getId(), answer, data);
-
-        log.info("错题本重练 questionId={} interviewId={} 原得分={} 新得分={}",
-                questionId, interview.getId(), question.getScore(), data.score());
-
-        auditService.recordSuccess(AuditConstants.ACTION_INTERVIEW_ANSWER,
-                AuditConstants.RESOURCE_INTERVIEW, String.valueOf(interview.getId()),
-                Map.of("questionId", String.valueOf(questionId),
-                       "questionNo", question.getQuestionNo(),
-                       "practice", true,
-                       "score", data.score() == null ? 0 : data.score()));
-
-        InterviewQuestion updated = questionMapper.selectById(questionId);
-        return toMistakeVO(updated, interview);
-    }
-
-    private InterviewMistakeVO toMistakeVO(InterviewQuestion question, Interview interview) {
-        InterviewMistakeVO vo = new InterviewMistakeVO();
-        vo.setQuestionId(String.valueOf(question.getId()));
-        vo.setInterviewId(String.valueOf(question.getInterviewId()));
-        vo.setInterviewTitle(interview == null ? "历史模拟面试" : interview.getTitle());
-        vo.setInterviewType(interview == null ? "TECHNICAL" : interview.getInterviewType());
-        vo.setQuestionNo(question.getQuestionNo());
-        vo.setQuestionType(question.getQuestionType());
-        vo.setDifficulty(question.getDifficulty());
-        vo.setQuestion(question.getQuestion());
-        vo.setUserAnswer(question.getUserAnswer());
-        Double score = question.getScore() == null ? null : question.getScore().doubleValue();
-        vo.setScore(score);
-        vo.setMastered(question.getScore() != null && question.getScore().compareTo(MASTERY_THRESHOLD) >= 0);
-        vo.setAiAnalysis(assembler.toAnalysisVO(question.getAiAnalysis()));
-        vo.setExpectedPoints(assembler.parseStringList(question.getExpectedPoints()));
-        vo.setAnsweredAt(question.getAnsweredAt());
-        return vo;
+        return mistakeSupport.practiceQuestion(questionId, dto);
     }
 
     /* ---------- 内部工具 ---------- */
@@ -588,18 +441,6 @@ public class InterviewServiceImpl extends ServiceImpl<InterviewMapper, Interview
     private long countQuestions(Long interviewId) {
         return questionMapper.selectCount(new LambdaQueryWrapper<InterviewQuestion>()
                 .eq(InterviewQuestion::getInterviewId, interviewId));
-    }
-
-    /** 落单题的回答 + 分析 + 分数（一个事务，虽然只有一条 UPDATE） */
-    private void saveAnswer(Long questionId, String answer, InterviewAnalyzeResponse data) {
-        transactionTemplate.executeWithoutResult(tx ->
-                questionMapper.update(null, new LambdaUpdateWrapper<InterviewQuestion>()
-                        .eq(InterviewQuestion::getId, questionId)
-                        .set(InterviewQuestion::getUserAnswer, answer)
-                        // 存整段分析 JSON：报告时要原样取出来喂给模型
-                        .set(InterviewQuestion::getAiAnalysis, toJson(data))
-                        .set(InterviewQuestion::getScore, toDecimal(data.score()))
-                        .set(InterviewQuestion::getAnsweredAt, LocalDateTime.now())));
     }
 
     /**
@@ -699,28 +540,4 @@ public class InterviewServiceImpl extends ServiceImpl<InterviewMapper, Interview
     }
 
     
-    /** 对象 → JSON 字符串。序列化失败返回 null（存不了比存个错的强） */
-    private String toJson(Object value) {
-        if (value == null) {
-            return null;
-        }
-        try {
-            return objectMapper.writeValueAsString(value);
-        } catch (Exception e) {
-            log.warn("序列化失败，按空处理：{}", e.getMessage());
-            return null;
-        }
-    }
-
-    /**
-     * Double → BigDecimal。
-     * <p>
-     * 用 {@code valueOf} 而不是 {@code new BigDecimal(double)} ——
-     * 后者会把 82.5 变成 82.50000000000000710542735760100185871124267578125。
-     * 列是 decimal(6,2)，写进去再读出来就不是原来那个数了。
-     */
-    private BigDecimal toDecimal(Double value) {
-        return value == null ? null : BigDecimal.valueOf(value);
-    }
-
 }
