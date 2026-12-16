@@ -31,5 +31,6 @@ public class PerfMetricsProperties {
             "/app/jobs/**",
             "/app/salary/**",
             "/app/calendar/**",
-            "/app/knowledge-bases/**"));
+            "/app/knowledge-bases/**",
+            "/app/rag/**"));
 }
