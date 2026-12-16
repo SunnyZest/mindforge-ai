@@ -1,8 +1,5 @@
 package com.zest.mindforgeai.service.impl;
 
-import com.zest.mindforgeai.client.ai.job.dto.JobParseRequest;
-import com.zest.mindforgeai.client.ai.job.dto.JobParseResponse;
-import com.zest.mindforgeai.client.ai.job.dto.JobParseSkill;
 import com.zest.mindforgeai.client.ai.salary.dto.SalaryEstimateRequest;
 import com.zest.mindforgeai.client.ai.salary.dto.SalaryEstimateResponse;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
@@ -13,9 +10,7 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.zest.mindforgeai.client.AiServiceClient;
 import com.zest.mindforgeai.common.constant.AuditConstants;
-import com.zest.mindforgeai.common.constant.AiQuotaScene;
 import com.zest.mindforgeai.common.constant.RecycleResourceType;
 import com.zest.mindforgeai.common.query.SortSupport;
 import com.zest.mindforgeai.common.constant.ErrorCode;
@@ -45,14 +40,13 @@ import com.zest.mindforgeai.pojo.vo.JobKanbanStatsVO;
 import com.zest.mindforgeai.pojo.vo.JobVO;
 import com.zest.mindforgeai.pojo.vo.PageResultVO;
 import com.zest.mindforgeai.service.AuditService;
-import com.zest.mindforgeai.service.AiQuotaService;
 import com.zest.mindforgeai.service.JobService;
 import com.zest.mindforgeai.service.RecycleBinService;
+import com.zest.mindforgeai.service.support.job.JobParseCoordinator;
 import com.zest.mindforgeai.security.util.SecurityUtils;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.StringUtils;
 
 import java.time.LocalDateTime;
@@ -79,9 +73,6 @@ public class JobServiceImpl extends ServiceImpl<JobMapper, Job> implements JobSe
     private static final long MAX_PAGE_SIZE = 100;
 
     private static final String PENDING = "PENDING";
-    private static final String PARSING = "PARSING";
-    private static final String SUCCESS = "SUCCESS";
-    private static final String FAILED = "FAILED";
 
     /** 看板 8 个流转阶段标准定义与显示名称 */
     public static final List<String> KANBAN_STAGES = List.of(
@@ -106,9 +97,6 @@ public class JobServiceImpl extends ServiceImpl<JobMapper, Job> implements JobSe
             "REJECTED", "未通过 / 已归档"
     );
 
-    /** 与 job.error_message varchar(500) 对齐 */
-    private static final int MAX_ERROR_LEN = 500;
-
     /** 允许前端排序的字段（白名单）—— MyBatis-Plus 的排序是拼 SQL 的，
      *  不在白名单里的字段一律 40001，绝不把它拼进 SQL。 */
     private static final Map<String, SFunction<Job, ?>> SORTABLE = Map.of(
@@ -119,41 +107,35 @@ public class JobServiceImpl extends ServiceImpl<JobMapper, Job> implements JobSe
 
     private final AuditService auditService;
     private final ObjectMapper objectMapper;
-    private final AiServiceClient aiServiceClient;
-    private final JobSkillMapper jobSkillMapper;
+    private final JobParseCoordinator jobParseCoordinator;
     private final JobEventMapper jobEventMapper;
+    private final JobSkillMapper jobSkillMapper;
     private final ResumeJobAnalysisMapper resumeJobAnalysisMapper;
     private final ResumeMapper resumeMapper;
     private final InterviewMapper interviewMapper;
     private final InterviewReportMapper interviewReportMapper;
-    private final TransactionTemplate transactionTemplate;
     private final RecycleBinService recycleBinService;
-    private final AiQuotaService aiQuotaService;
 
     public JobServiceImpl(AuditService auditService,
                           ObjectMapper objectMapper,
-                          AiServiceClient aiServiceClient,
-                          JobSkillMapper jobSkillMapper,
+                          JobParseCoordinator jobParseCoordinator,
                           JobEventMapper jobEventMapper,
+                          JobSkillMapper jobSkillMapper,
                           ResumeJobAnalysisMapper resumeJobAnalysisMapper,
                           ResumeMapper resumeMapper,
                           InterviewMapper interviewMapper,
                           InterviewReportMapper interviewReportMapper,
-                          TransactionTemplate transactionTemplate,
-                          RecycleBinService recycleBinService,
-                          AiQuotaService aiQuotaService) {
+                          RecycleBinService recycleBinService) {
         this.auditService = auditService;
         this.objectMapper = objectMapper;
-        this.aiServiceClient = aiServiceClient;
-        this.jobSkillMapper = jobSkillMapper;
+        this.jobParseCoordinator = jobParseCoordinator;
         this.jobEventMapper = jobEventMapper;
+        this.jobSkillMapper = jobSkillMapper;
         this.resumeJobAnalysisMapper = resumeJobAnalysisMapper;
         this.resumeMapper = resumeMapper;
         this.interviewMapper = interviewMapper;
         this.interviewReportMapper = interviewReportMapper;
-        this.transactionTemplate = transactionTemplate;
         this.recycleBinService = recycleBinService;
-        this.aiQuotaService = aiQuotaService;
     }
 
     @Override
@@ -295,49 +277,7 @@ public class JobServiceImpl extends ServiceImpl<JobMapper, Job> implements JobSe
     @Override
     public JobDetailVO parse(Long id) {
         Job job = requireOwned(id);
-
-        if (!StringUtils.hasText(job.getRawContent())) {
-            throw new BizException(ErrorCode.PARAM_INVALID, "这个职位没有 JD 正文，无法解析");
-        }
-        // 并发保护：解析要等模型生成，这期间再点一次会起第二个调用 ——
-        // 两次结果互相覆盖，还白烧一遍 token。
-        if (PARSING.equals(job.getParseStatus())) {
-            throw new BizException(ErrorCode.STATUS_CONFLICT, "职位正在解析中，请稍候");
-        }
-
-        // ★ 先标 PARSING 并【独立提交】，理由同简历解析：
-        //   共用一个事务的话，这个中间态对外永远不可见，前端轮询只会看到 PENDING。
-        // 配额在进入 PARSING 之前扣：额度不足时不该把状态推到解析中再回落
-        aiQuotaService.consume(AiQuotaScene.JOB_PARSE, SecurityUtils.getUserId());
-        markParseStatus(id, PARSING, null);
-
-        try {
-            JobParseResponse data = aiServiceClient.parseJob(new JobParseRequest(
-                    String.valueOf(SecurityUtils.getUserId()),
-                    String.valueOf(id),
-                    job.getRawContent()));
-
-            persistParsed(id, data);
-
-            log.info("JD 解析成功 jobId={} 技能={} 项", id,
-                    data.skills() == null ? 0 : data.skills().size());
-
-            auditService.recordSuccess(AuditConstants.ACTION_JOB_PARSE,
-                    AuditConstants.RESOURCE_JOB, String.valueOf(id),
-                    Map.of("skills", data.skills() == null ? 0 : data.skills().size(),
-                           "truncated", Boolean.TRUE.equals(data.truncated())));
-
-        } catch (RuntimeException e) {
-            // 失败留痕：原因写进 error_message，前端才能说出「为什么失败」。
-            // 写完照常抛出 —— 这次请求本身就是失败的。
-            //
-            // ⚠️ 刻意【不动】structured_json / job_skill：正文没变，
-            //    上一次成功的结果依然是对的，不该因为一次重试失败就删掉。
-            markParseStatus(id, FAILED, toUserFacingParseError(e));
-            log.error("JD 解析失败 jobId={}", id, e);
-            throw e;
-        }
-
+        jobParseCoordinator.parse(job, SecurityUtils.getUserId());
         return getDetail(id);
     }
 
@@ -369,106 +309,6 @@ public class JobServiceImpl extends ServiceImpl<JobMapper, Job> implements JobSe
             log.warn("结构化数据不是合法 JSON，按未解析处理：{}", e.getMessage());
             return null;
         }
-    }
-
-    /**
-     * 把解析结果落库（一个事务）。
-     * <p>
-     * 为什么用 {@link TransactionTemplate} 而不是 {@code @Transactional}，
-     * 见 {@code ResumeServiceImpl#persistParsed} 的说明 —— 同一套理由：
-     * AI 调用不能包在事务里（会占着连接几十秒），但落库这几步必须原子。
-     */
-    private void persistParsed(Long id, JobParseResponse data) {
-        JsonNode structured = data.structured();
-        String structuredJson = structured == null ? null : structured.toString();
-
-        // 经验和学历要求是【派生数据】，以 AI 从 JD 正文里读出来的为准 ——
-        // 建职位时用户可能没填、或者随手写了个大概。
-        // 正文里没写（AI 返回 null）就【保持原值不动】，不要覆盖成 null 把用户填的抹掉。
-        String experience = textOrNull(structured, "experienceRequired");
-        String education = textOrNull(structured, "educationRequired");
-
-        transactionTemplate.executeWithoutResult(tx -> {
-            // ⚠️ 用 LambdaUpdateWrapper 而不是 updateById：
-            //    updateById 默认忽略 null 字段，清不掉上一次失败留下的 error_message
-            update(new LambdaUpdateWrapper<Job>()
-                    .eq(Job::getId, id)
-                    .set(Job::getStructuredJson, structuredJson)
-                    .set(experience != null, Job::getExperienceRequired, experience)
-                    .set(education != null, Job::getEducationRequired, education)
-                    .set(Job::getParseStatus, SUCCESS)
-                    .set(Job::getErrorMessage, null)
-                    .set(Job::getUpdatedAt, LocalDateTime.now()));
-
-            // 技能：全删全插（job_skill 没有 deleted 列，物理删）。
-            // 重新解析时必须清掉旧的 —— 否则「上次识别出、这次没有」的要求会一直留着，
-            // 简历匹配时会被当成真实缺口。
-            jobSkillMapper.delete(new LambdaQueryWrapper<JobSkill>()
-                    .eq(JobSkill::getJobId, id));
-
-            for (JobParseSkill skill : nullToEmpty(data.skills())) {
-                if (!StringUtils.hasText(skill.name())) {
-                    continue;
-                }
-                jobSkillMapper.insert(new JobSkill()
-                        .setJobId(id)
-                        .setSkillName(skill.name())
-                        .setSkillType(skill.type())
-                        .setRequiredLevel(skill.requiredLevel())
-                        // 列是 tinyint，Python 给的是布尔。
-                        // null 按「加分项」处理 —— 和 Python 侧 _normalize_skills 的默认值一致
-                        .setRequired(Boolean.TRUE.equals(skill.required()) ? 1 : 0));
-            }
-        });
-    }
-
-    /**
-     * 只改解析状态（和失败原因）。
-     * <p>
-     * ⚠️ 刻意不加 {@code @Transactional}：{@code PARSING} 是给前端轮询看的中间态，
-     * 包进事务就等于没写。
-     */
-    private void markParseStatus(Long id, String status, String errorMessage) {
-        update(new LambdaUpdateWrapper<Job>()
-                .eq(Job::getId, id)
-                .set(Job::getParseStatus, status)
-                .set(Job::getErrorMessage, errorMessage)
-                .set(Job::getUpdatedAt, LocalDateTime.now()));
-    }
-
-    /** 失败原因截断到列宽。完整信息在服务日志里 */
-    private String truncateError(String message) {
-        if (!StringUtils.hasText(message)) {
-            return "解析失败（上游未提供原因）";
-        }
-        return message.length() > MAX_ERROR_LEN ? message.substring(0, MAX_ERROR_LEN) : message;
-    }
-
-    /**
-     * 解析失败原因 → 可安全展示给用户的文案。
-     * <p>
-     * 只有 {@link BizException} 的 message 是「我们自己写的、面向用户的话」，可以落库；
-     * 其它运行时异常（NPE、MyBatis、Jackson、IO…）的 message 可能带表名、字段名、
-     * 文件路径甚至 SQL 片段，一律替换成通用文案。完整堆栈仍然只进日志。
-     */
-    private String toUserFacingParseError(RuntimeException e) {
-        if (e instanceof BizException biz) {
-            return truncateError(biz.getMessage());
-        }
-        return "职位解析失败，请稍后重试；若持续失败请联系管理员";
-    }
-
-    /** 从结构化数据里取一个字符串字段；字段不存在或是 null 都返回 null */
-    private String textOrNull(JsonNode node, String field) {
-        if (node == null) {
-            return null;
-        }
-        JsonNode value = node.get(field);
-        return value == null || value.isNull() ? null : value.asText();
-    }
-
-    private static <T> List<T> nullToEmpty(List<T> list) {
-        return list == null ? List.of() : list;
     }
 
     @Override
