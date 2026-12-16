@@ -1,21 +1,14 @@
 package com.zest.mindforgeai.service.impl;
 
-import com.zest.mindforgeai.client.ai.interview.dto.InterviewAnalyzeRequest;
 import com.zest.mindforgeai.client.ai.interview.dto.InterviewAnalyzeResponse;
-import com.zest.mindforgeai.client.ai.interview.dto.InterviewReportItem;
-import com.zest.mindforgeai.client.ai.interview.dto.InterviewReportRequest;
-import com.zest.mindforgeai.client.ai.interview.dto.InterviewReportResponse;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.toolkit.support.SFunction;
 
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
-import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.zest.mindforgeai.client.AiServiceClient;
 import com.zest.mindforgeai.common.constant.AuditConstants;
-import com.zest.mindforgeai.common.constant.AiQuotaScene;
 import com.zest.mindforgeai.common.query.SortSupport;
 import com.zest.mindforgeai.common.constant.ErrorCode;
 import com.zest.mindforgeai.common.constant.RecycleResourceType;
@@ -39,14 +32,15 @@ import com.zest.mindforgeai.pojo.vo.JobDetailVO;
 import com.zest.mindforgeai.pojo.vo.PageResultVO;
 import com.zest.mindforgeai.pojo.vo.ResumeDetailVO;
 import com.zest.mindforgeai.service.AuditService;
-import com.zest.mindforgeai.service.AiQuotaService;
 import com.zest.mindforgeai.service.InterviewService;
 import com.zest.mindforgeai.service.JobService;
 import com.zest.mindforgeai.service.RecycleBinService;
 import com.zest.mindforgeai.service.ResumeService;
+import com.zest.mindforgeai.service.support.interview.InterviewAnswerAnalyzer;
 import com.zest.mindforgeai.service.support.interview.InterviewConcurrencyGuard;
 import com.zest.mindforgeai.service.support.interview.InterviewProgress;
 import com.zest.mindforgeai.service.support.interview.InterviewQuestionGenerator;
+import com.zest.mindforgeai.service.support.interview.InterviewReportCoordinator;
 import com.zest.mindforgeai.service.support.interview.InterviewVoAssembler;
 import com.zest.mindforgeai.security.util.SecurityUtils;
 import lombok.extern.slf4j.Slf4j;
@@ -111,43 +105,43 @@ public class InterviewServiceImpl extends ServiceImpl<InterviewMapper, Interview
     private final InterviewQuestionMapper questionMapper;
     private final InterviewConcurrencyGuard concurrencyGuard;
     private final InterviewQuestionGenerator questionGenerator;
+    private final InterviewAnswerAnalyzer answerAnalyzer;
+    private final InterviewReportCoordinator reportCoordinator;
     private final InterviewVoAssembler assembler;
     private final InterviewReportMapper reportMapper;
-    private final AiServiceClient aiServiceClient;
     private final AuditService auditService;
     private final ObjectMapper objectMapper;
     private final ResumeService resumeService;
     private final JobService jobService;
     private final TransactionTemplate transactionTemplate;
     private final RecycleBinService recycleBinService;
-    private final AiQuotaService aiQuotaService;
 
     public InterviewServiceImpl(InterviewQuestionMapper questionMapper,
                                 InterviewConcurrencyGuard concurrencyGuard,
                                 InterviewQuestionGenerator questionGenerator,
+                                InterviewAnswerAnalyzer answerAnalyzer,
+                                InterviewReportCoordinator reportCoordinator,
                                 InterviewVoAssembler assembler,
                                 InterviewReportMapper reportMapper,
-                                AiServiceClient aiServiceClient,
                                 AuditService auditService,
                                 ObjectMapper objectMapper,
                                 ResumeService resumeService,
                                 JobService jobService,
                                 TransactionTemplate transactionTemplate,
-                                RecycleBinService recycleBinService,
-                                AiQuotaService aiQuotaService) {
+                                RecycleBinService recycleBinService) {
         this.questionMapper = questionMapper;
         this.concurrencyGuard = concurrencyGuard;
         this.questionGenerator = questionGenerator;
+        this.answerAnalyzer = answerAnalyzer;
+        this.reportCoordinator = reportCoordinator;
         this.assembler = assembler;
         this.reportMapper = reportMapper;
-        this.aiServiceClient = aiServiceClient;
         this.auditService = auditService;
         this.objectMapper = objectMapper;
         this.resumeService = resumeService;
         this.jobService = jobService;
         this.transactionTemplate = transactionTemplate;
         this.recycleBinService = recycleBinService;
-        this.aiQuotaService = aiQuotaService;
     }
 
     @Override
@@ -302,7 +296,7 @@ public class InterviewServiceImpl extends ServiceImpl<InterviewMapper, Interview
         InterviewQuestion question = requireInterviewQuestion(id, dto.getQuestionId());
         String answer = dto.getAnswer() == null ? "" : dto.getAnswer();
 
-        InterviewAnalyzeResponse data = invokeAiAnswerAnalysis(id, interview, question, answer);
+        InterviewAnalyzeResponse data = answerAnalyzer.analyze(interview, question, answer);
         saveAnswer(question.getId(), answer, data);
 
         return buildAnswerResultVO(id, interview.getUserId(), question, answer, data);
@@ -324,18 +318,6 @@ public class InterviewServiceImpl extends ServiceImpl<InterviewMapper, Interview
             throw new BizException(ErrorCode.INTERVIEW_QUESTION_NOT_FOUND);
         }
         return question;
-    }
-
-    private InterviewAnalyzeResponse invokeAiAnswerAnalysis(Long interviewId, Interview interview,
-                                                        InterviewQuestion question, String answer) {
-        aiQuotaService.consume(AiQuotaScene.INTERVIEW_ANSWER, interview.getUserId());
-        return aiServiceClient.analyzeAnswer(new InterviewAnalyzeRequest(
-                String.valueOf(interview.getUserId()),
-                String.valueOf(interviewId),
-                question.getQuestion(),
-                answer,
-                assembler.parseStringList(question.getExpectedPoints()),
-                interview.getInterviewType()));
     }
 
     private InterviewAnswerResultVO buildAnswerResultVO(Long interviewId, Long userId,
@@ -377,82 +359,16 @@ public class InterviewServiceImpl extends ServiceImpl<InterviewMapper, Interview
             throw new BizException(ErrorCode.STATUS_CONFLICT, "正在生成面试报告中，请勿重复提交");
         }
         try {
-            List<InterviewQuestion> questions = validateInterviewQuestionsForFinish(id);
-            List<InterviewReportItem> items = buildReportItems(questions);
-            String jobTitle = resolveJobTitleForFinish(id, interview.getJobId());
-
-            aiQuotaService.consume(AiQuotaScene.INTERVIEW_REPORT, interview.getUserId());
-            InterviewReportResponse data = aiServiceClient.buildReport(new InterviewReportRequest(
-                    String.valueOf(interview.getUserId()),
-                    String.valueOf(id),
-                    interview.getInterviewType(),
-                    jobTitle,
-                    items));
-
-            persistReport(id, data);
-
-            log.info("[method=finish] 面试报告 interviewId={} 综合={} 技术={} 沟通={} 问题解决={}",
-                    id, data.overallScore(), data.technicalScore(),
-                    data.communicationScore(), data.problemSolvingScore());
-
-            auditService.recordSuccess(AuditConstants.ACTION_INTERVIEW_FINISH,
-                    AuditConstants.RESOURCE_INTERVIEW, String.valueOf(id),
-                    Map.of("questionCount", questions.size(),
-                           "overallScore", data.overallScore() == null ? 0 : data.overallScore()));
-
-            return getReport(id);
+            return reportCoordinator.finish(interview);
         } finally {
             concurrencyGuard.release(id);
-        }
-    }
-
-    private List<InterviewQuestion> validateInterviewQuestionsForFinish(Long interviewId) {
-        List<InterviewQuestion> questions = listQuestions(interviewId);
-        if (questions.isEmpty()) {
-            throw new BizException(ErrorCode.STATUS_CONFLICT, "这场面试还没有题目");
-        }
-        if (questions.stream().noneMatch(q -> q.getAnsweredAt() != null)) {
-            throw new BizException(ErrorCode.STATUS_CONFLICT, "还没有作答任何题目，无法生成报告");
-        }
-        return questions;
-    }
-
-    private List<InterviewReportItem> buildReportItems(List<InterviewQuestion> questions) {
-        return questions.stream()
-                .map(q -> new InterviewReportItem(
-                        q.getQuestionNo(),
-                        q.getQuestion(),
-                        q.getUserAnswer(),
-                        q.getScore() == null ? null : q.getScore().doubleValue(),
-                        parseJsonNode(q.getAiAnalysis())))
-                .toList();
-    }
-
-    private String resolveJobTitleForFinish(Long interviewId, Long jobId) {
-        if (jobId == null) {
-            return null;
-        }
-        try {
-            return jobService.getDetail(jobId).getTitle();
-        } catch (BizException e) {
-            log.warn("[method=finish] 面试 {} 结束时关联职位 {} 已不可用（{}），软回退按通用岗位生成报告",
-                    interviewId, jobId, e.getMessage());
-            return null;
         }
     }
 
     @Override
     public InterviewReportVO getReport(Long id) {
         requireOwned(id);
-
-        InterviewReport report = reportMapper.selectOne(new LambdaQueryWrapper<InterviewReport>()
-                .eq(InterviewReport::getInterviewId, id));
-        // 还没结束（或结束但生成失败）时是「不存在」，不是「空报告」——
-        // 返回一个字段全 null 的对象会让前端以为是「报告生成出来了但是空的」。
-        if (report == null) {
-            throw new BizException(ErrorCode.INTERVIEW_REPORT_NOT_FOUND);
-        }
-        return assembler.toReportVO(report);
+        return reportCoordinator.getReport(id);
     }
 
     @Override
@@ -608,15 +524,7 @@ public class InterviewServiceImpl extends ServiceImpl<InterviewMapper, Interview
             throw new BizException(ErrorCode.PARAM_INVALID, "重练回答内容不能为空");
         }
 
-        aiQuotaService.consume(AiQuotaScene.INTERVIEW_ANSWER, interview.getUserId());
-        InterviewAnalyzeResponse data = aiServiceClient.analyzeAnswer(new InterviewAnalyzeRequest(
-                String.valueOf(interview.getUserId()),
-                String.valueOf(interview.getId()),
-                question.getQuestion(),
-                answer,
-                assembler.parseStringList(question.getExpectedPoints()),
-                interview.getInterviewType()));
-
+        InterviewAnalyzeResponse data = answerAnalyzer.analyze(interview, question, answer);
         saveAnswer(question.getId(), answer, data);
 
         log.info("错题本重练 questionId={} interviewId={} 原得分={} 新得分={}",
@@ -692,41 +600,6 @@ public class InterviewServiceImpl extends ServiceImpl<InterviewMapper, Interview
                         .set(InterviewQuestion::getAiAnalysis, toJson(data))
                         .set(InterviewQuestion::getScore, toDecimal(data.score()))
                         .set(InterviewQuestion::getAnsweredAt, LocalDateTime.now())));
-    }
-
-    /**
-     * 落报告（一个事务）。
-     * <p>
-     * ⚠️ 先删后插：一场面试只有一份报告（表上有 {@code uk_report_interview}），
-     * 重复调 finish 时是「重新生成并覆盖」，直接 insert 会撞唯一键。
-     */
-    private void persistReport(Long interviewId, InterviewReportResponse data) {
-        transactionTemplate.executeWithoutResult(tx -> {
-            reportMapper.delete(new LambdaQueryWrapper<InterviewReport>()
-                    .eq(InterviewReport::getInterviewId, interviewId));
-
-            reportMapper.insert(new InterviewReport()
-                    .setInterviewId(interviewId)
-                    .setOverallScore(toDecimal(data.overallScore()))
-                    .setTechnicalScore(toDecimal(data.technicalScore()))
-                    .setCommunicationScore(toDecimal(data.communicationScore()))
-                    .setProblemSolvingScore(toDecimal(data.problemSolvingScore()))
-                    .setEngineeringScore(toDecimal(data.engineeringScore()))
-                    .setJobFitScore(toDecimal(data.jobFitScore()))
-                    .setStrengthsJson(toJson(data.strengths()))
-                    .setWeaknessesJson(toJson(data.weaknesses()))
-                    .setSuggestionsJson(toJson(data.suggestions()))
-                    .setReportText(data.reportText())
-                    // 用的哪个模型由 Python 侧的配置决定，Java 这边看不到 ——
-                    // 留 null 比瞎填一个强（填错了会让人以为报告是别的模型生成的）。
-                    .setModelName(null));
-
-            update(new LambdaUpdateWrapper<Interview>()
-                    .eq(Interview::getId, interviewId)
-                    .set(Interview::getStatus, FINISHED)
-                    .set(Interview::getFinishedAt, LocalDateTime.now())
-                    .set(Interview::getUpdatedAt, LocalDateTime.now()));
-        });
     }
 
     /**
@@ -825,18 +698,7 @@ public class InterviewServiceImpl extends ServiceImpl<InterviewMapper, Interview
         }
     }
 
-    private JsonNode parseJsonNode(String json) {
-        if (!StringUtils.hasText(json)) {
-            return null;
-        }
-        try {
-            return objectMapper.readTree(json);
-        } catch (Exception e) {
-            log.warn("JSON 解析失败，按空处理：{}", e.getMessage());
-            return null;
-        }
-    }
-
+    
     /** 对象 → JSON 字符串。序列化失败返回 null（存不了比存个错的强） */
     private String toJson(Object value) {
         if (value == null) {
