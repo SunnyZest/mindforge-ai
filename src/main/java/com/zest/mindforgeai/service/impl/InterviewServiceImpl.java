@@ -53,6 +53,7 @@ import com.zest.mindforgeai.service.JobService;
 import com.zest.mindforgeai.service.KnowledgeBaseService;
 import com.zest.mindforgeai.service.RecycleBinService;
 import com.zest.mindforgeai.service.ResumeService;
+import com.zest.mindforgeai.service.support.interview.InterviewConcurrencyGuard;
 import com.zest.mindforgeai.security.util.SecurityUtils;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -68,7 +69,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -114,10 +114,8 @@ public class InterviewServiceImpl extends ServiceImpl<InterviewMapper, Interview
             "createdAt", Interview::getCreatedAt,
             "finishedAt", Interview::getFinishedAt);
 
-    /** 进程内防并发重入集合，防止同一场面试并发触发 generate / finish 导致多次调用 LLM 和覆盖题目 */
-    private final Set<Long> inFlightIds = ConcurrentHashMap.newKeySet();
-
     private final InterviewQuestionMapper questionMapper;
+    private final InterviewConcurrencyGuard concurrencyGuard;
     private final InterviewReportMapper reportMapper;
     private final AiServiceClient aiServiceClient;
     private final AuditService auditService;
@@ -130,6 +128,7 @@ public class InterviewServiceImpl extends ServiceImpl<InterviewMapper, Interview
     private final AiQuotaService aiQuotaService;
 
     public InterviewServiceImpl(InterviewQuestionMapper questionMapper,
+                                InterviewConcurrencyGuard concurrencyGuard,
                                 InterviewReportMapper reportMapper,
                                 AiServiceClient aiServiceClient,
                                 AuditService auditService,
@@ -141,6 +140,7 @@ public class InterviewServiceImpl extends ServiceImpl<InterviewMapper, Interview
                                 RecycleBinService recycleBinService,
                                 AiQuotaService aiQuotaService) {
         this.questionMapper = questionMapper;
+        this.concurrencyGuard = concurrencyGuard;
         this.reportMapper = reportMapper;
         this.aiServiceClient = aiServiceClient;
         this.auditService = auditService;
@@ -254,7 +254,7 @@ public class InterviewServiceImpl extends ServiceImpl<InterviewMapper, Interview
     @Override
     public InterviewDetailVO generate(Long id) {
         Interview interview = requireOwned(id);
-        if (!inFlightIds.add(id)) {
+        if (!concurrencyGuard.tryAcquire(id)) {
             throw new BizException(ErrorCode.STATUS_CONFLICT, "正在生成题目中，请勿重复提交");
         }
         try {
@@ -268,7 +268,7 @@ public class InterviewServiceImpl extends ServiceImpl<InterviewMapper, Interview
 
             return getDetail(id);
         } finally {
-            inFlightIds.remove(id);
+            concurrencyGuard.release(id);
         }
     }
 
@@ -480,7 +480,7 @@ public class InterviewServiceImpl extends ServiceImpl<InterviewMapper, Interview
     @Override
     public InterviewReportVO finish(Long id) {
         Interview interview = requireOwned(id);
-        if (!inFlightIds.add(id)) {
+        if (!concurrencyGuard.tryAcquire(id)) {
             throw new BizException(ErrorCode.STATUS_CONFLICT, "正在生成面试报告中，请勿重复提交");
         }
         try {
@@ -509,7 +509,7 @@ public class InterviewServiceImpl extends ServiceImpl<InterviewMapper, Interview
 
             return getReport(id);
         } finally {
-            inFlightIds.remove(id);
+            concurrencyGuard.release(id);
         }
     }
 
