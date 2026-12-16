@@ -5,6 +5,11 @@ import com.zest.mindforgeai.common.exception.BizException;
 import com.zest.mindforgeai.common.properties.AiGuardProperties;
 import com.zest.mindforgeai.common.properties.GuardRedisProperties;
 import com.zest.mindforgeai.service.impl.AbuseGuardServiceImpl;
+import com.zest.mindforgeai.service.support.guard.AiKillSwitch;
+import com.zest.mindforgeai.service.support.guard.AiQuotaGuard;
+import com.zest.mindforgeai.service.support.guard.GuardRedisSupport;
+import com.zest.mindforgeai.service.support.guard.IpAbuseGuard;
+import com.zest.mindforgeai.service.support.guard.StreamSlotGuard;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -57,8 +62,15 @@ class AbuseGuardServiceTest {
         properties.setEnabled(true);
         GuardRedisProperties guardRedisProperties = new GuardRedisProperties();
 
-        service = new AbuseGuardServiceImpl(guardRedis, mainRedis, properties,
-                guardRedisProperties, userService, new SimpleMeterRegistry());
+        SimpleMeterRegistry meterRegistry = new SimpleMeterRegistry();
+        GuardRedisSupport redisSupport = new GuardRedisSupport(guardRedis, mainRedis, meterRegistry);
+        AiKillSwitch killSwitch = new AiKillSwitch(redisSupport, properties);
+        AiQuotaGuard aiQuotaGuard = new AiQuotaGuard(
+                redisSupport, properties, userService, killSwitch, meterRegistry);
+        IpAbuseGuard ipAbuseGuard = new IpAbuseGuard(redisSupport, properties);
+        StreamSlotGuard streamSlotGuard = new StreamSlotGuard(redisSupport, properties);
+        service = new AbuseGuardServiceImpl(aiQuotaGuard, ipAbuseGuard, streamSlotGuard,
+                killSwitch, redisSupport, properties, guardRedisProperties);
     }
 
     @Test
