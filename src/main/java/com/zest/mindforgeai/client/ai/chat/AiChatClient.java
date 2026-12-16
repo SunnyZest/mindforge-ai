@@ -14,6 +14,7 @@ import com.zest.mindforgeai.client.ai.transport.AiEnvelope;
 import com.zest.mindforgeai.client.ai.transport.AiRestClients;
 import com.zest.mindforgeai.common.constant.ErrorCode;
 import com.zest.mindforgeai.common.exception.BizException;
+import com.zest.mindforgeai.common.metrics.PerfMetricsRecorder;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.http.HttpStatusCode;
@@ -39,13 +40,16 @@ public class AiChatClient {
     private final AiRestClients restClients;
     private final AiCallExecutor callExecutor;
     private final ObjectMapper objectMapper;
+    private final PerfMetricsRecorder perfMetrics;
 
     public AiChatClient(AiRestClients restClients,
                         AiCallExecutor callExecutor,
-                        ObjectMapper objectMapper) {
+                        ObjectMapper objectMapper,
+                        PerfMetricsRecorder perfMetrics) {
         this.restClients = restClients;
         this.callExecutor = callExecutor;
         this.objectMapper = objectMapper;
+        this.perfMetrics = perfMetrics;
     }
 
     public ChatResponse chat(ChatRequest request) {
@@ -66,16 +70,16 @@ public class AiChatClient {
      * 同步阻塞读完整条 SSE 流；worker 回调在读取线程上执行，不要做重活。
      */
     public void chatStream(ChatRequest request, ChatStreamHandler handler) {
+        long start = System.nanoTime();
+        boolean success = false;
         try {
-            restClients.main().post()
+            Boolean streamOk = restClients.main().post()
                     .uri(PATH_CHAT_STREAM)
                     .header(HEADER_TRACE_ID, callExecutor.currentTraceId())
                     .header(HEADER_USER_ID, callExecutor.currentUserId())
                     .body(request)
-                    .exchange((req, res) -> {
-                        readSseStream(res, handler);
-                        return null;
-                    });
+                    .exchange((req, res) -> readSseStream(res, handler));
+            success = Boolean.TRUE.equals(streamOk);
 
         } catch (BizException e) {
             throw e;
@@ -91,10 +95,15 @@ public class AiChatClient {
         } catch (Exception e) {
             log.error("流式对话出现未知错误 path={}", PATH_CHAT_STREAM, e);
             throw new BizException(ErrorCode.AI_SERVICE_ERROR, "调用 AI 服务失败");
+
+        } finally {
+            perfMetrics.recordAiCall(PATH_CHAT_STREAM,
+                    (System.nanoTime() - start) / 1_000_000, success);
         }
     }
 
-    private void readSseStream(ClientHttpResponse res, ChatStreamHandler handler) throws IOException {
+    /** @return true 表示流正常读完；收到 error 事件返回 false */
+    private boolean readSseStream(ClientHttpResponse res, ChatStreamHandler handler) throws IOException {
         HttpStatusCode status = res.getStatusCode();
         if (!status.is2xxSuccessful()) {
             String body = new String(res.getBody().readAllBytes(), StandardCharsets.UTF_8);
@@ -103,6 +112,7 @@ public class AiChatClient {
             throw callExecutor.translateErrorStatus(status, body);
         }
 
+        boolean success = true;
         try (BufferedReader reader = new BufferedReader(
                 new InputStreamReader(res.getBody(), StandardCharsets.UTF_8))) {
             String line;
@@ -111,25 +121,27 @@ public class AiChatClient {
                     continue;
                 }
                 String payload = line.substring(SSE_DATA_PREFIX.length()).trim();
-                if (!payload.isEmpty()) {
-                    dispatchSseEvent(payload, handler);
+                if (!payload.isEmpty() && !dispatchSseEvent(payload, handler)) {
+                    success = false;
                 }
             }
         }
+        return success;
     }
 
-    private void dispatchSseEvent(String payload, ChatStreamHandler handler) {
+    /** @return false 表示这是一条 error 事件 */
+    private boolean dispatchSseEvent(String payload, ChatStreamHandler handler) {
         JsonNode node;
         try {
             node = objectMapper.readTree(payload);
         } catch (Exception e) {
             log.warn("流式对话的事件不是合法 JSON，已跳过：{}", payload);
-            return;
+            return true;
         }
 
         if (!node.has("type") && node.has("content")) {
             handler.onDelta(node.path("content").asText(""));
-            return;
+            return true;
         }
 
         String type = node.path("type").asText("");
@@ -174,10 +186,14 @@ public class AiChatClient {
                         node.path("hasAnswer").asBoolean(false),
                         toolTrace);
             }
-            case "error" -> handler.onError(
-                    node.path("code").asInt(ErrorCode.AI_SERVICE_ERROR.getCode()),
-                    node.path("message").asText("AI 服务出错"));
+            case "error" -> {
+                handler.onError(
+                        node.path("code").asInt(ErrorCode.AI_SERVICE_ERROR.getCode()),
+                        node.path("message").asText("AI 服务出错"));
+                return false;
+            }
             default -> log.debug("流式对话出现未知事件类型，已跳过：{}", type);
         }
+        return true;
     }
 }

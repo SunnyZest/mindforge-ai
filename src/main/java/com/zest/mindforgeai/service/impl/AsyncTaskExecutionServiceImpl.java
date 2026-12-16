@@ -7,6 +7,7 @@ import com.zest.mindforgeai.common.constant.AsyncTaskStatus;
 import com.zest.mindforgeai.common.constant.AsyncTaskType;
 import com.zest.mindforgeai.common.exception.BizException;
 import com.zest.mindforgeai.common.exception.ParamInvalidException;
+import com.zest.mindforgeai.common.metrics.PerfMetricsRecorder;
 import com.zest.mindforgeai.mapper.SysAsyncTaskMapper;
 import com.zest.mindforgeai.pojo.dto.ResumeMatchDTO;
 import com.zest.mindforgeai.pojo.dto.ResumeOptimizeDTO;
@@ -47,6 +48,7 @@ public class AsyncTaskExecutionServiceImpl implements AsyncTaskExecutionService 
     private final UserAiTaskService userAiTaskService;
     private final ObjectMapper objectMapper;
     private final StringRedisTemplate redis;
+    private final PerfMetricsRecorder perfMetrics;
 
     public AsyncTaskExecutionServiceImpl(SysAsyncTaskMapper taskMapper,
                                          ResumeService resumeService,
@@ -55,7 +57,8 @@ public class AsyncTaskExecutionServiceImpl implements AsyncTaskExecutionService 
                                          AsyncTaskBroadcaster broadcaster,
                                          UserAiTaskService userAiTaskService,
                                          ObjectMapper objectMapper,
-                                         StringRedisTemplate redis) {
+                                         StringRedisTemplate redis,
+                                         PerfMetricsRecorder perfMetrics) {
         this.taskMapper = taskMapper;
         this.resumeService = resumeService;
         this.analysisService = analysisService;
@@ -64,6 +67,7 @@ public class AsyncTaskExecutionServiceImpl implements AsyncTaskExecutionService 
         this.userAiTaskService = userAiTaskService;
         this.objectMapper = objectMapper;
         this.redis = redis;
+        this.perfMetrics = perfMetrics;
     }
 
     @Override
@@ -77,6 +81,9 @@ public class AsyncTaskExecutionServiceImpl implements AsyncTaskExecutionService 
         log.info("[method=execute] 异步任务开始执行 taskId={} userId={} taskType={} bizId={}",
                 taskId, userId, taskType, bizId);
 
+        long start = System.nanoTime();
+        // null = 被取消，不计入耗时统计（失败率只统计真正执行完的任务）
+        Boolean outcome = null;
         try {
             // 排队期间用户就可能已经点了取消：此时不能再把 user_ai_task 拉回 RUNNING
             if (isCancelled(taskId)) {
@@ -93,6 +100,7 @@ public class AsyncTaskExecutionServiceImpl implements AsyncTaskExecutionService 
                 return;
             }
             handleSuccess(taskId, resultObj);
+            outcome = true;
             log.info("[method=execute] 异步任务执行成功 taskId={} taskType={}", taskId, taskType);
         } catch (TaskCancelledException e) {
             // 用户已取消：cancelTask 已经把任务中心与 user_ai_task 写成终态，
@@ -100,10 +108,16 @@ public class AsyncTaskExecutionServiceImpl implements AsyncTaskExecutionService 
             log.info("[method=execute] 任务已被用户取消，终止执行 taskId={}", taskId);
         } catch (BizException e) {
             handleFailure(taskId, e.getMessage(), e);
+            outcome = false;
         } catch (Exception e) {
             log.error("[method=execute] 异步任务执行未知异常 taskId={} taskType={}", taskId, taskType, e);
             handleFailure(taskId, "系统内部异常，请稍后重试", e);
+            outcome = false;
         } finally {
+            if (outcome != null) {
+                perfMetrics.recordAsyncTask(taskType,
+                        (System.nanoTime() - start) / 1_000_000, outcome);
+            }
             broadcaster.complete(taskId);
         }
     }

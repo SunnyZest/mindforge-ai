@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.zest.mindforgeai.common.constant.ErrorCode;
 import com.zest.mindforgeai.common.context.TraceIdHolder;
 import com.zest.mindforgeai.common.exception.BizException;
+import com.zest.mindforgeai.common.metrics.PerfMetricsRecorder;
 import com.zest.mindforgeai.security.LoginUser;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.core.ParameterizedTypeReference;
@@ -32,9 +33,11 @@ import static com.zest.mindforgeai.client.ai.AiServiceConstants.HEADER_USER_ID;
 public class AiCallExecutor {
 
     private final ObjectMapper objectMapper;
+    private final PerfMetricsRecorder perfMetrics;
 
-    public AiCallExecutor(ObjectMapper objectMapper) {
+    public AiCallExecutor(ObjectMapper objectMapper, PerfMetricsRecorder perfMetrics) {
         this.objectMapper = objectMapper;
+        this.perfMetrics = perfMetrics;
     }
 
     public <T> AiEnvelope<T> post(RestClient client, String path, Object body,
@@ -60,6 +63,8 @@ public class AiCallExecutor {
     }
 
     public <T> AiEnvelope<T> call(String path, Supplier<AiEnvelope<T>> request) {
+        long start = System.nanoTime();
+        boolean success = false;
         try {
             AiEnvelope<T> envelope = request.get();
             if (envelope == null) {
@@ -72,6 +77,7 @@ public class AiCallExecutor {
             if (envelope.data() == null) {
                 throw new BizException(ErrorCode.AI_SERVICE_ERROR, "AI 服务返回的数据为空");
             }
+            success = true;
             return envelope;
 
         } catch (BizException e) {
@@ -97,6 +103,10 @@ public class AiCallExecutor {
         } catch (Exception e) {
             log.error("调用 AI 服务出现未知错误 path={}", path, e);
             throw new BizException(ErrorCode.AI_SERVICE_ERROR, "调用 AI 服务失败");
+
+        } finally {
+            perfMetrics.recordAiCall(path,
+                    (System.nanoTime() - start) / 1_000_000, success);
         }
     }
 
