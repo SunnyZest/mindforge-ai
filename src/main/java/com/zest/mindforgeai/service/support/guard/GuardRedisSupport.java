@@ -55,16 +55,21 @@ public class GuardRedisSupport {
             return allowed
             """, Long.class);
 
+    private static final String ALERT_COMPONENT = "AI_GUARD";
+
     private final StringRedisTemplate guardRedis;
     private final StringRedisTemplate mainRedis;
     private final MeterRegistry meterRegistry;
+    private final RedisUnavailableAlerter redisAlerter;
 
     public GuardRedisSupport(@Qualifier("guardStringRedisTemplate") StringRedisTemplate guardRedis,
                              StringRedisTemplate mainRedis,
-                             MeterRegistry meterRegistry) {
+                             MeterRegistry meterRegistry,
+                             RedisUnavailableAlerter redisAlerter) {
         this.guardRedis = guardRedis;
         this.mainRedis = mainRedis;
         this.meterRegistry = meterRegistry;
+        this.redisAlerter = redisAlerter;
     }
 
     /** 先走 guard Redis，失败回退主 Redis，再失败返回 fallback。 */
@@ -78,6 +83,7 @@ public class GuardRedisSupport {
             return action.apply(mainRedis);
         } catch (Exception e) {
             log.error("[AbuseGuard] 主 Redis 也不可用，按降级策略处理：{}", e.getMessage());
+            redisAlerter.alert(ALERT_COMPONENT, e);
         }
         return fallback;
     }
@@ -91,7 +97,11 @@ public class GuardRedisSupport {
         if (allowed != null) {
             return allowed;
         }
-        return executeTokenBucket(mainRedis, key, limit);
+        allowed = executeTokenBucket(mainRedis, key, limit);
+        if (allowed == null) {
+            redisAlerter.alert(ALERT_COMPONENT, "令牌桶执行失败（guard 与主 Redis 均不可用）key=" + key);
+        }
+        return allowed;
     }
 
     private Long executeTokenBucket(StringRedisTemplate template, String key, int limit) {

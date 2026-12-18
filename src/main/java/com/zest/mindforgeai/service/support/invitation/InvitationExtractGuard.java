@@ -3,6 +3,7 @@ package com.zest.mindforgeai.service.support.invitation;
 import com.zest.mindforgeai.common.constant.ErrorCode;
 import com.zest.mindforgeai.common.exception.BizException;
 import com.zest.mindforgeai.pojo.dto.InvitationExtractDTO;
+import com.zest.mindforgeai.service.support.guard.RedisUnavailableAlerter;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.data.redis.core.StringRedisTemplate;
@@ -34,9 +35,12 @@ public class InvitationExtractGuard {
             Set.of("PDF", "DOCX", "TXT", "MD", "PNG", "JPG");
 
     private final StringRedisTemplate redis;
+    private final RedisUnavailableAlerter redisAlerter;
 
-    public InvitationExtractGuard(@Qualifier("guardStringRedisTemplate") StringRedisTemplate redis) {
+    public InvitationExtractGuard(@Qualifier("guardStringRedisTemplate") StringRedisTemplate redis,
+                                  RedisUnavailableAlerter redisAlerter) {
         this.redis = redis;
+        this.redisAlerter = redisAlerter;
     }
 
     /**
@@ -80,6 +84,7 @@ public class InvitationExtractGuard {
             throw e;
         } catch (Exception e) {
             log.error("邀约识别限流检查失败（Redis 不可用？），本次放行 userId={}", userId, e);
+            redisAlerter.alert("INVITATION_GUARD", e);
         }
     }
 

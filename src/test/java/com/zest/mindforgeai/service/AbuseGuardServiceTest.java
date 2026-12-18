@@ -9,6 +9,7 @@ import com.zest.mindforgeai.service.support.guard.AiKillSwitch;
 import com.zest.mindforgeai.service.support.guard.AiQuotaGuard;
 import com.zest.mindforgeai.service.support.guard.GuardRedisSupport;
 import com.zest.mindforgeai.service.support.guard.IpAbuseGuard;
+import com.zest.mindforgeai.service.support.guard.RedisUnavailableAlerter;
 import com.zest.mindforgeai.service.support.guard.StreamSlotGuard;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
@@ -63,7 +64,8 @@ class AbuseGuardServiceTest {
         GuardRedisProperties guardRedisProperties = new GuardRedisProperties();
 
         SimpleMeterRegistry meterRegistry = new SimpleMeterRegistry();
-        GuardRedisSupport redisSupport = new GuardRedisSupport(guardRedis, mainRedis, meterRegistry);
+        RedisUnavailableAlerter alerter = mock(RedisUnavailableAlerter.class);
+        GuardRedisSupport redisSupport = new GuardRedisSupport(guardRedis, mainRedis, meterRegistry, alerter);
         AiKillSwitch killSwitch = new AiKillSwitch(redisSupport, properties);
         AiQuotaGuard aiQuotaGuard = new AiQuotaGuard(
                 redisSupport, properties, userService, killSwitch, meterRegistry);

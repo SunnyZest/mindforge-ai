@@ -4,6 +4,7 @@ import com.zest.mindforgeai.common.constant.ErrorCode;
 import com.zest.mindforgeai.common.exception.BizException;
 import com.zest.mindforgeai.common.properties.SecurityProperties;
 import com.zest.mindforgeai.service.LoginAttemptService;
+import com.zest.mindforgeai.service.support.guard.RedisUnavailableAlerter;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.data.redis.core.StringRedisTemplate;
@@ -38,12 +39,17 @@ public class LoginAttemptServiceImpl implements LoginAttemptService {
 
     private final SecurityProperties properties;
     private final StringRedisTemplate redis;
+    private final RedisUnavailableAlerter redisAlerter;
 
     public LoginAttemptServiceImpl(SecurityProperties properties,
-                                   @Qualifier("guardStringRedisTemplate") StringRedisTemplate redis) {
+                                   @Qualifier("guardStringRedisTemplate") StringRedisTemplate redis,
+                                   RedisUnavailableAlerter redisAlerter) {
         this.properties = properties;
         this.redis = redis;
+        this.redisAlerter = redisAlerter;
     }
+
+    private static final String ALERT_COMPONENT = "AUTH_GUARD";
 
     /**
      * <b>Redis 不可用时的降级：放行（fail-open）。</b>
@@ -86,6 +92,7 @@ public class LoginAttemptServiceImpl implements LoginAttemptService {
         } catch (Exception e) {
             log.error("检查登录锁定状态失败（Redis 不可用？），本次放行 —— "
                     + "此时登录失败限制形同虚设，请尽快恢复 Redis", e);
+            redisAlerter.alert(ALERT_COMPONENT, e);
         }
     }
 
@@ -112,6 +119,7 @@ public class LoginAttemptServiceImpl implements LoginAttemptService {
         } catch (Exception e) {
             // 计数失败不影响「本次登录失败」这个事实的返回，只记日志
             log.error("记录登录失败次数失败（Redis 不可用？）username={}", username, e);
+            redisAlerter.alert(ALERT_COMPONENT, e);
         }
     }
 
@@ -125,6 +133,7 @@ public class LoginAttemptServiceImpl implements LoginAttemptService {
             redis.delete(PREFIX_USER + normalize(username));
         } catch (Exception e) {
             log.error("清除登录失败计数失败（Redis 不可用？）username={}", username, e);
+            redisAlerter.alert(ALERT_COMPONENT, e);
         }
     }
 
@@ -151,6 +160,7 @@ public class LoginAttemptServiceImpl implements LoginAttemptService {
             throw e;
         } catch (Exception e) {
             log.error("检查修改密码锁定状态失败（Redis 不可用？），本次放行", e);
+            redisAlerter.alert(ALERT_COMPONENT, e);
         }
     }
 
@@ -175,6 +185,7 @@ public class LoginAttemptServiceImpl implements LoginAttemptService {
             }
         } catch (Exception e) {
             log.error("记录修改密码失败次数失败（Redis 不可用？）username={}", username, e);
+            redisAlerter.alert(ALERT_COMPONENT, e);
         }
     }
 
@@ -187,6 +198,7 @@ public class LoginAttemptServiceImpl implements LoginAttemptService {
             redis.delete(PREFIX_PWD_USER + normalize(username));
         } catch (Exception e) {
             log.error("清除修改密码失败计数失败（Redis 不可用？）username={}", username, e);
+            redisAlerter.alert(ALERT_COMPONENT, e);
         }
     }
 
@@ -212,6 +224,7 @@ public class LoginAttemptServiceImpl implements LoginAttemptService {
             return 0;
         } catch (Exception e) {
             log.error("查询登录失败次数失败（Redis 不可用？）username={}", username, e);
+            redisAlerter.alert(ALERT_COMPONENT, e);
             return 0;
         }
     }
@@ -226,6 +239,7 @@ public class LoginAttemptServiceImpl implements LoginAttemptService {
                     properties.getLoginAttempt().getMaxPerUsername());
         } catch (Exception e) {
             log.error("查询登录锁定剩余时间失败（Redis 不可用？）username={}", username, e);
+            redisAlerter.alert(ALERT_COMPONENT, e);
             return 0;
         }
     }

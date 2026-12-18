@@ -5,6 +5,7 @@ import com.zest.mindforgeai.common.constant.ErrorCode;
 import com.zest.mindforgeai.common.properties.SecurityProperties;
 import com.zest.mindforgeai.common.result.Result;
 import com.zest.mindforgeai.security.util.ClientIpResolver;
+import com.zest.mindforgeai.service.support.guard.RedisUnavailableAlerter;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -107,15 +108,18 @@ public class RateLimitFilter extends OncePerRequestFilter {
     private final ClientIpResolver ipResolver;
     private final ObjectMapper objectMapper;
     private final StringRedisTemplate redis;
+    private final RedisUnavailableAlerter redisAlerter;
 
     public RateLimitFilter(SecurityProperties properties,
                            ClientIpResolver ipResolver,
                            ObjectMapper objectMapper,
-                           StringRedisTemplate redis) {
+                           StringRedisTemplate redis,
+                           RedisUnavailableAlerter redisAlerter) {
         this.properties = properties;
         this.ipResolver = ipResolver;
         this.objectMapper = objectMapper;
         this.redis = redis;
+        this.redisAlerter = redisAlerter;
     }
 
     @Override
@@ -176,6 +180,7 @@ public class RateLimitFilter extends OncePerRequestFilter {
             return allowed == null || allowed == 1L;
         } catch (Exception e) {
             log.error("限流检查失败，本次请求放行（Redis 不可用时限流形同虚设，请尽快处理）", e);
+            redisAlerter.alert("RATE_LIMIT", e);
             return true;
         }
     }

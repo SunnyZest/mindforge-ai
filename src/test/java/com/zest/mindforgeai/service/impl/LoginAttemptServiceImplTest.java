@@ -3,6 +3,7 @@ package com.zest.mindforgeai.service.impl;
 import com.zest.mindforgeai.common.constant.ErrorCode;
 import com.zest.mindforgeai.common.exception.BizException;
 import com.zest.mindforgeai.common.properties.SecurityProperties;
+import com.zest.mindforgeai.service.support.guard.RedisUnavailableAlerter;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -14,7 +15,9 @@ import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -47,6 +50,7 @@ class LoginAttemptServiceImplTest {
 
     private StringRedisTemplate redis;
     private ValueOperations<String, String> ops;
+    private RedisUnavailableAlerter alerter;
     private LoginAttemptServiceImpl service;
 
     @BeforeEach
@@ -55,7 +59,8 @@ class LoginAttemptServiceImplTest {
         redis = mock(StringRedisTemplate.class);
         ops = mock(ValueOperations.class);
         when(redis.opsForValue()).thenReturn(ops);
-        service = new LoginAttemptServiceImpl(new SecurityProperties(), redis);
+        alerter = mock(RedisUnavailableAlerter.class);
+        service = new LoginAttemptServiceImpl(new SecurityProperties(), redis, alerter);
     }
 
     /**
@@ -134,6 +139,7 @@ class LoginAttemptServiceImplTest {
         when(ops.get(anyString())).thenThrow(new RuntimeException("Redis down"));
 
         service.checkNotLocked("zhangsan", IP);      // 不抛异常即通过
+        verify(alerter).alert(eq("AUTH_GUARD"), any(Throwable.class));
     }
 
     /** 只清账号不清 IP —— 否则「攻击者自己登录成功一次就把 IP 额度重置了」 */
